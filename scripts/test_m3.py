@@ -9,6 +9,7 @@ def main(port):
         raise ValueError("Expected the temporary Docker port")
     api.BASE = 'http://127.0.0.1:' + port + '/api'
     call = api.call
+    assert call('GET','/locations/layout-mode')['floorLayout'] is True
     code = uuid4().hex[:12]
 
     def location(kind, suffix, parent=None):
@@ -36,6 +37,9 @@ def main(port):
     ids = [call('POST','/assets',dict(assetCode=code+x,assetName='test'),201)['assetId'] for x in 'AB']
     parent,child = ['/assets/'+str(i) for i in ids]
     call('PUT',child+'/parent',dict(parentAssetId=ids[0]))
+    members = call('GET',parent+'/placement-group')
+    assert [member['assetId'] for member in members] == ids
+    call('GET',child+'/placement-group',expected=409)
     pos = dict(floorId=a,x=0,y=0,z=0,rotationX=0,rotationY=0,rotationZ=0)
     call('PUT',parent+'/position',pos,409)
     call('PUT',parent+'/placement',dict(version=-1,position=pos),409)
@@ -59,6 +63,8 @@ def main(port):
     batch(0,pos,409)
     call('PUT','/placements/batch',dict(updates=[dict(assetId=i,change=dict(version=1)) for i in ids]),400)
     batch(1,None)
+    members = call('GET',parent+'/placement-group')
+    assert len(members)==2 and members[0]['x']==0
     history = call('GET',parent+'/movements')
     assert [m['type'] for m in history]==['REMOVE','MOVE','PLACE']
     assert history[1]['from']['floorId']==a and history[1]['to']['floorId']==b
@@ -68,6 +74,8 @@ def main(port):
     call('DELETE',parent+'/placement?version=0',expected=409)
     call('DELETE',parent+'/placement?version='+str(placed['version']),expected=204)
     print('PASS M3 floor layout API')
+    import test_m5
+    test_m5.main()
 
 
 if __name__ == '__main__':

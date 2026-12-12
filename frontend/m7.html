@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Assets 3D · ทดสอบ M7</title>
+<style>
+*{box-sizing:border-box}body{font:16px/1.55 system-ui;margin:0 auto;padding:3vw;background:#f3f6fa;color:#16345c;max-width:1180px}
+h1{margin:0}p{color:#425875}button{background:#075dcc;color:#fff;padding:10px 18px;border:0;font:inherit;border-radius:8px;cursor:pointer}button:disabled{opacity:.6}
+#stage{height:42vh;min-height:270px;background:#e4ebf4;border-radius:14px;overflow:hidden}#status{display:inline-block;margin:12px}
+.scroll{overflow:auto;margin-top:14px}table{width:100%;border-collapse:collapse;background:white}td,th{text-align:right;padding:10px;border-bottom:1px solid #d8e4ef;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}th{background:#164378;color:white}
+</style>
+<h1>ทดสอบการแสดงผล 3D</h1>
+<p>เปิดหน้านี้ไว้ด้านหน้าและคงขนาดหน้าต่างระหว่างทดสอบ ระบบจะอ่านโมเดลจากชั้นแรกที่มี GLB แล้วทดสอบกล่องจำลอง 5 ระดับโดยไม่บันทึกข้อมูล</p>
+<button id="run">เริ่มทดสอบ</button><div id="status" role="status">พร้อมทดสอบ</div>
+<div id="stage"></div>
+<div class="scroll"><table><thead><tr><th>ฉาก</th><th>จำนวนชิ้น</th><th>โหลด (ms)</th><th>FPS</th><th>เวลาเฟรม P95 (ms)</th><th>JS heap (MB)</th></tr></thead><tbody></tbody></table></div>
+<p>เวลารวมการสร้างฉากและโหลดไฟล์ GLB หลังได้รับข้อมูลตำแหน่ง ค่า FPS วัดขณะหมุนกล้อง 90 เฟรม เครื่องหมาย — หมายถึงเบราว์เซอร์ไม่เปิดเผยข้อมูลหน่วยความจำ</p>
+<script type="module" src="/src/benchmark.ts"></script></html>

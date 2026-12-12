@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import {ref,onBeforeUnmount} from 'vue'
-type Item={assetId:number,assetCode:string,assetName:string}
-const props=defineProps<{roomId:string,disabled:boolean,selected:string,id?:number,blocked:boolean,x:number,z:number}>()
+import {floorError,groupChanges,initialGroup,placeGroup,saveChanges,type Placement,type Relative} from './floorAssets'
+type Item={parentAssetId?:number|null,assetId:number,assetCode:string,assetName:string}
+const props=defineProps<{floorMode?:boolean,group:Placement[],roomId:string,disabled:boolean,selected:string,id?:number,blocked:boolean,x:number,z:number}>()
 const emit=defineEmits<{changed:[code:string]}>()
 const dialog=ref<HTMLDialogElement>(),q=ref(''),items=ref<Item[]>([]),page=ref(0),total=ref(0)
 const removing=ref(false),loading=ref(false),saving=ref(false),error=ref('')
@@ -38,6 +39,12 @@ async function transfer(){
     const rows:Place[]=await res.json()
     const floor=rows.find(r=>r.kind==='room'&&r.id===props.roomId)?.parentId
     if(token!==seq)return
+    if(props.floorMode){
+      targets.value=rows.filter(r=>r.kind==='floor'&&r.id!==props.roomId).map(r=>({...r,
+        name:(rows.find(b=>b.kind==='building'&&b.id===r.parentId)?.name??'')+' / '+r.name}))
+      if(!targets.value.length)error.value='ยังไม่มีชั้นอื่น'
+      return
+    }
     targets.value=rows.filter(r=>r.kind==='room'&&r.parentId===floor&&r.id!==props.roomId)
     if(!targets.value.length)error.value='ยังไม่มีพื้นที่อื่นในชั้นนี้'
   }catch{error.value='โหลดพื้นที่ไม่ได้'}
@@ -46,6 +53,8 @@ function open(remove:boolean){
   transferring.value=false
   removing.value=remove
   error.value=q.value=''
+  x.value=props.x
+  z.value=props.z
   if(!remove)void search()
   dialog.value?.showModal()
 }
@@ -54,6 +63,22 @@ async function change(item?:Item){
   saving.value=true
   error.value=''
   try{
+    if(props.floorMode){
+      if(item){
+        const response=await fetch('/api/assets/'+item.assetId+'/placement-group')
+        if(!response.ok)throw Error(floorError(response.status))
+        const members:Relative[]=await response.json()
+        if(members.length>1&&!window.confirm('เพิ่มทั้งกลุ่ม '+members.map(m=>m.assetCode).join(', ')+' ไปยังชั้นนี้?'))return
+        await placeGroup(initialGroup(members,props.roomId,x.value,z.value))
+      }else if(transferring.value){
+        await placeGroup(groupChanges(props.group,destination.value,x.value,z.value))
+      }else{
+        await saveChanges(groupChanges(props.group))
+      }
+      dialog.value?.close()
+      emit('changed',item?.assetCode??'')
+      return
+    }
     const response=await fetch('/api/assets/'+(item?.assetId??props.id)+'/rooms/'+props.roomId+(transferring.value?'/transfer/'+destination.value:''),{
       method:item||transferring.value?'PUT':'DELETE',headers:{'Content-Type':'application/json'},
       body:item||transferring.value?JSON.stringify({x:item?props.x:x.value,y:0,z:item?props.z:z.value,rotationX:0,rotationY:0,rotationZ:0}):undefined})
@@ -63,37 +88,45 @@ async function change(item?:Item){
     }
     dialog.value?.close()
     emit('changed',item?.assetCode??'')
-  }catch{error.value='เชื่อมต่อไม่ได้ กรุณาเปิดห้องใหม่เพื่อตรวจสอบ'}
+  }catch(e){error.value=e instanceof Error?e.message:'เชื่อมต่อไม่ได้ กรุณาเปิดพื้นที่ใหม่เพื่อตรวจสอบ'}
   finally{saving.value=false}
 }
 </script>
 <template>
 <div class="manage">
 <button class="primary" :disabled="disabled" @click="open(false)">＋ เพิ่มทรัพย์สินเข้าพื้นที่</button>
-<button v-if="id" :disabled="disabled||blocked" @click="transfer">ย้าย {{selected}} ไปพื้นที่อื่น</button>
-<button v-if="id" :disabled="disabled||blocked" @click="open(true)">นำ {{selected}} ออกจากพื้นที่</button>
-<small v-if="id && blocked">ปลดล็อกและแยกความสัมพันธ์ก่อนนำออก</small>
+<button v-if="id" :disabled="disabled||blocked" @click="transfer">ย้าย {{selected}} ไป{{floorMode?'ชั้นอื่น':'พื้นที่อื่น'}}</button>
+<button v-if="id" :disabled="disabled||blocked" @click="open(true)">นำ {{selected}} {{floorMode?'รวม '+group.length+' ชิ้น':''}} ออกจากพื้นที่</button>
+<div v-if="floorMode&&group.length>1">ย้ายหรือนำออกพร้อมกัน {{group.length}} ชิ้น</div>
+<div v-if="floorMode&&id&&blocked">เลือกทรัพย์สินหลักและปลดล็อกทั้งกลุ่มก่อน</div>
+<small v-else-if="id && blocked">ปลดล็อกและแยกความสัมพันธ์ก่อนนำออก</small>
 </div>
 <dialog ref="dialog" @cancel="saving && $event.preventDefault()">
 <form v-if="transferring" @submit.prevent="change()">
-<h2>ย้าย {{selected}} ภายในชั้นนี้</h2>
-<select required v-model="destination"><option value="">เลือกพื้นที่ปลายทาง</option>
+<h2>ย้าย {{selected}} {{floorMode?'ข้ามชั้น':'ภายในชั้นนี้'}}</h2>
+<select required v-model="destination"><option value="">เลือกปลายทาง</option>
 <option v-for="r in targets" :key="r.id" :value="r.id">{{r.code}} · {{r.name}}</option></select>
-<p>วางบนพื้นโดยวัดจากจุดกลางพื้นที่ใหม่และตั้งมุมหมุนเป็น 0° โปรดตรวจสอบตำแหน่งว่างก่อนย้าย</p>
+<p v-if="floorMode">ระบุจุดอ้างอิงจากกึ่งกลางชั้นปลายทางที่กำหนดขนาดแล้ว · {{group.length}} ชิ้น โปรดตรวจสอบพื้นที่ว่างก่อนย้าย</p>
+<p v-else>วางบนพื้นโดยวัดจากจุดกลางพื้นที่ใหม่และตั้งมุมหมุนเป็น 0° โปรดตรวจสอบตำแหน่งว่างก่อนย้าย</p>
 <label>X (ม.)<input required type="number" step="0.001" v-model.number="x"></label>
 <label>Z (ม.)<input required type="number" step="0.001" v-model.number="z"></label>
 <button class="primary" :disabled="saving||!destination">ยืนยันย้าย</button>
 </form>
 <template v-else>
 <h2>{{removing?'นำออกจากพื้นที่':'เพิ่มทรัพย์สินเข้าพื้นที่'}}</h2>
-<p v-if="removing">นำ {{selected}} ออกจากพื้นที่และล้างพิกัดเดิมหรือไม่? รายการจะยังอยู่ในทะเบียน</p>
+<p v-if="removing">นำ {{selected}} {{floorMode?'รวม '+group.length+' ชิ้น':''}} ออกจากพื้นที่และล้างพิกัดเดิมหรือไม่? รายการจะยังอยู่ในทะเบียน</p>
 <template v-else>
-<p>เลือกจากทะเบียนเฉพาะรายการที่ยังไม่มีห้อง ปลดล็อกแล้ว และไม่มีทรัพย์สินหลักหรือย่อย</p>
+<template v-if="floorMode">
+<p>เลือกทรัพย์สินหลักที่ยังไม่ได้วาง · ระบุพิกัดจากกึ่งกลางชั้น (เมตร)</p>
+<div class="coords"><label>X<input type="number" step=".001" v-model.number="x"></label>
+<label>Z<input type="number" step=".001" v-model.number="z"></label></div>
+</template>
+<p v-else>เลือกจากทะเบียนเฉพาะรายการที่ยังไม่มีห้อง ปลดล็อกแล้ว และไม่มีทรัพย์สินหลักหรือย่อย</p>
 <input type="search" autofocus placeholder="ค้นหารหัสหรือชื่อทรัพย์สิน" maxlength="255" v-model="q" :disabled="saving" @input="search()">
 <p v-if="loading">กำลังค้นหา…</p>
 <p v-else-if="!items.length&&!error">ไม่พบรายการที่เพิ่มได้</p>
-<button class="item" v-for="a in items" :key="a.assetId" :disabled="saving" @click="change(a)">
-<strong>{{a.assetCode}}</strong> {{a.assetName}} <b>＋ เพิ่ม</b></button>
+<button class="item" v-for="a in items" :key="a.assetId" :disabled="saving||(floorMode&&(a.parentAssetId!=null||!Number.isFinite(x)||!Number.isFinite(z)))" @click="change(a)">
+<strong>{{a.assetCode}}</strong> {{a.assetName}} <b>{{floorMode&&a.parentAssetId!=null?'เลือกตัวหลัก #'+a.parentAssetId:'＋ เพิ่ม'}}</b></button>
 <div v-if="total>10" class="actions"><button :disabled="!page||loading||saving" @click="search(page-1)">ก่อนหน้า</button>{{page+1}} / {{Math.ceil(total/10)}}<button :disabled="(page+1)*10>=total||loading||saving" @click="search(page+1)">ถัดไป</button></div>
 </template>
 </template>
@@ -102,6 +135,7 @@ async function change(item?:Item){
 </dialog>
 </template>
 <style scoped>
+.coords{display:flex;gap:10px}
 .manage{display:grid;grid-column:1/-1;gap:5px}
 dialog{width:min(540px,94%);overflow-wrap:anywhere}
 input,.item{width:100%;margin-bottom:6px}

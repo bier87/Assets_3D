@@ -63,6 +63,9 @@ public class LocationController {
                         @Size(max=36) String parentId, @Valid FloorPose pose, @Valid RoomPose roomPose, SpaceType spaceType, Boolean planLocked) {}
     public record Location(String kind, String id, String code, String name, String parentId, long count, String modelId, FloorPose pose, RoomPose roomPose, SpaceType spaceType, Boolean planLocked) {}
 
+    @GetMapping("/layout-mode")
+    public Map<String,Boolean> layoutMode() { return Map.of("floorLayout",floorLayout); }
+
     @GetMapping
     public List<Location> list() {
         List<Location> result = new ArrayList<>();

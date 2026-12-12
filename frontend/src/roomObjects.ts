@@ -1,4 +1,5 @@
 import * as T from 'three'
+import {clone} from 'three/addons/utils/SkeletonUtils.js'
 import {parseModel,release} from './glbPreview'
 const samples=['IT-001','IT-002','IT-003','IT-004','OF-001','OF-002']
 export function roomObjects(scene:T.Object3D,assets:{assetCode:string}[],width:number,depth:number,draw:()=>void){
@@ -91,23 +92,31 @@ export function roomObjects(scene:T.Object3D,assets:{assetCode:string}[],width:n
     box(i,blue,0,0,0,.4,.4,.4)
     box(i,0x9acaff,0,.1,.201,.28,.05,.005)
   }
-  const loaded:T.Group[]=[]
+  const byCode=new Map(groups.map((g,i)=>[codes[i],g] as const))
+  const loaded=new Map<string,{root:T.Group,bounds:T.Box3}>()
   let disposed=false
   async function model(code:string,id:string,scale:number,signal:AbortSignal){
-    const response=await fetch('/api/catalog/models/'+encodeURIComponent(id)+'/glb',{signal})
-    if(!response.ok)throw Error()
-    const root=await parseModel(await response.arrayBuffer())
-    if(disposed){release(root);return}
-    const bounds=new T.Box3().setFromObject(root,true)
+    let entry=loaded.get(id)
+    if(!entry){
+      const response=await fetch('/api/catalog/models/'+encodeURIComponent(id)+'/glb',{signal})
+      if(!response.ok)throw Error('HTTP '+response.status)
+      const root=await parseModel(await response.arrayBuffer())
+      if(disposed){release(root);return}
+      const bounds=new T.Box3().setFromObject(root,true)
+      entry={root,bounds}
+      loaded.set(id,entry)
+    }
+    const bounds=entry.bounds
     const size=bounds.getSize(new T.Vector3()).multiplyScalar(scale)
-    if(!Number.isFinite(size.length())||size.length()<=0){release(root);throw Error()}
-    const g=groups[codes.indexOf(code)]
+    if(!Number.isFinite(size.length())||size.length()<=0)throw Error()
+    // Instance transforms and picking metadata are private, GPU resources are shared.
+    const root=clone(entry.root)
+    const g=byCode.get(code)!
     const wrapper=new T.Group()
     wrapper.scale.setScalar(scale)
     wrapper.position.copy(bounds.getCenter(new T.Vector3())).multiplyScalar(-scale)
     wrapper.add(root)
     root.traverse(o=>{o.userData.code=code;if(o instanceof T.Mesh)o.castShadow=true})
-    loaded.push(root)
     g.clear().add(wrapper)
     g.position.y+=size.y/2-g.userData.offset
     g.userData.offset=size.y/2
@@ -116,7 +125,8 @@ export function roomObjects(scene:T.Object3D,assets:{assetCode:string}[],width:n
   }
   return {groups,codes,model,geometry,wall,side,shell,dispose(){
     disposed=true
-    loaded.forEach(release)
+    loaded.forEach(entry=>release(entry.root))
+    loaded.clear()
     geometry.dispose()
     materials.forEach(m=>m.dispose())
   }}

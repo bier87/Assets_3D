@@ -83,6 +83,51 @@ public class PlacementController {
         },floor);
     }
 
+    public record Relative(long assetId,String assetCode,BigDecimal x,BigDecimal y,BigDecimal z,
+                           BigDecimal rotationX,BigDecimal rotationY,BigDecimal rotationZ) {}
+
+    // Parent first. Use the most recent removal pose when a group is placed again.
+    @GetMapping("/assets/{id}/placement-group")
+    public List<Relative> group(@PathVariable long id) {
+        var pending=new ArrayDeque<Long>();
+        pending.add(id);
+        var result=new ArrayList<Relative>();
+        var seen=new HashSet<Long>();
+        while (!pending.isEmpty()) {
+            long current=pending.remove();
+            if (!seen.add(current) || seen.size()>100) throw new ResponseStatusException(CONFLICT);
+            var rows=db.query("""
+                SELECT a.*,p.asset_id AS placed FROM asset a LEFT JOIN asset_placement p
+                ON p.asset_id=a.asset_id WHERE a.asset_id=?
+                """,(r,i)->{
+                    if (r.getInt("is_locked")!=0) throw new ResponseStatusException(LOCKED);
+                    if (r.getObject("placed")!=null || (current==id && r.getObject("parent_asset_id")!=null))
+                        throw new ResponseStatusException(CONFLICT,"Select an unplaced parent");
+                    return new Relative(current,r.getString("asset_code"),r.getBigDecimal("position_x"),
+                        r.getBigDecimal("position_y"),r.getBigDecimal("position_z"),r.getBigDecimal("rotation_x"),
+                        r.getBigDecimal("rotation_y"),r.getBigDecimal("rotation_z"));
+                },current);
+            if (rows.isEmpty()) throw new ResponseStatusException(NOT_FOUND);
+            var asset=rows.get(0);
+            var prior=db.query("""
+                SELECT * FROM asset_movement WHERE asset_id=? AND movement_type='REMOVE'
+                ORDER BY moved_at DESC,movement_id DESC FETCH FIRST 1 ROW ONLY
+                """,(r,i)->pose(r,"from_"),current);
+            if (!prior.isEmpty()) {
+                var p=prior.get(0);
+                result.add(new Relative(current,asset.assetCode,p.x,p.y,p.z,p.rotationX,p.rotationY,p.rotationZ));
+            } else {
+                result.add(new Relative(current,asset.assetCode,
+                    asset.x==null?BigDecimal.valueOf(result.size()):asset.x,
+                    asset.y==null?BigDecimal.ZERO:asset.y,asset.z==null?BigDecimal.ZERO:asset.z,
+                    asset.rotationX,asset.rotationY,asset.rotationZ));
+            }
+            pending.addAll(db.queryForList("SELECT asset_id FROM asset WHERE parent_asset_id=? ORDER BY asset_id",
+                Long.class,current));
+        }
+        return result;
+    }
+
     @GetMapping("/assets/{id}/movements")
     public List<Movement> history(@PathVariable long id,@RequestParam(defaultValue="0") @Min(0) int page) {
         if (db.queryForList("SELECT asset_id FROM asset WHERE asset_id=?",Long.class,id).isEmpty())

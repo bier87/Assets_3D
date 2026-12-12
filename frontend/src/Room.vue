@@ -6,11 +6,31 @@ import {Undo2,Redo2,Lock, LockOpen} from 'lucide-vue-next'
 import {saveLayout} from './saveLayout'
 import {descendants} from './hierarchy'
 import {enclosed} from './roomPlan'
+import SpaceEditor from './SpaceEditor.vue'
+import type {Space} from './spaceGeometry'
+import FloorSize from './FloorSize.vue'
+import {floorPath,saveFloor,unpack,type Located,type Size,type Placement} from './floorAssets'
 import RoomAssets from './RoomAssets.vue'
 import {office} from './office'
-const props=defineProps<{roomId:string,roomLabel:string,focusCode?:string}>()
+const props=defineProps<{roomId:string,roomLabel:string,floorMode?:boolean,focusCode?:string}>()
 const emit=defineEmits<{changed:[code:string]}>()
+const floorSpaces=shallowRef<Space[]>([])
+const showWalls=ref(true),showNames=ref(true)
+watch([showWalls,showNames],()=>view?.showSpaces(showWalls.value,showNames.value))
+const dimensions=ref<Size|null>(),top=ref(false),query=ref('')
+const versions=ref(new Map<number,number>())
+const memberships=ref<Record<string,string>>({})
+const floorGroup=computed<Placement[]>(()=>busy.value?[]:[selected.value,...children.value].flatMap(code=>{
+  const assetId=ids.value[code],version=versions.value.get(assetId)
+  if(!view||version==null)return []
+  return [{assetId,version,position:{...view.position(code),floorId:props.roomId}}]
+}))
+function switchView(value:boolean){
+  top.value=value
+  view?.topView(value)
+}
 const codes=ref<string[]>([])
+const filtered=computed(()=>codes.value.filter(c=>(c+' '+names.value[c]).toLowerCase().includes(query.value.trim().toLowerCase())))
 const notice=ref(''),loadError=ref('')
 const slot=ref({x:0,z:0})
 const host=ref<HTMLDivElement>(), selected=ref(''), failed=ref(false)
@@ -95,7 +115,13 @@ function toggleMode(){
   direct.value=!direct.value
   view?.mode(direct.value)
 }
-const gridCm=ref(10), showGrid=ref(true)
+const gridCm=ref(props.floorMode?50:10), showGrid=ref(true)
+const moveAxes=['x','y','z'] as const
+function inputPosition(event:Event,axis:typeof moveAxes[number]){
+  const el=event.target as HTMLInputElement
+  view?.translate(axis,el.valueAsNumber)
+  el.value=String(coords.value[axis])
+}
 function configureGrid(){
   view?.configureGrid(gridCm.value/100,showGrid.value)
 }
@@ -126,6 +152,23 @@ function cancel(){
 const history=shallowRef<History>({undo:[],redo:[]})
 const feedback=ref('')
 const busy=computed(()=>editing.value || saving.value || updating.value || !ready.value || failed.value)
+async function refreshMemberships(){
+  const path=floorPath(props.roomId)
+  const responses=await Promise.all(['assets','spaces'].map(key=>fetch(path+'/'+key,{signal:controller.signal})))
+  if(responses.some(r=>!r.ok))throw Error()
+  const rows:Located[]=await responses[0].json()
+  const spaces:Space[]=await responses[1].json()
+  floorSpaces.value=spaces
+  const labels=new Map(spaces.map(s=>[s.id,s.name]))
+  memberships.value=Object.fromEntries(rows.map(r=>[r.assetCode,[labels.get(r.spaceId??'')??'พื้นที่ส่วนกลาง',
+    ...r.zoneIds.map(id=>labels.get(id))].filter(Boolean).join(' · ')]))
+  return rows
+}
+const persist:typeof saveLayout=async(items,before)=>{
+  if(!props.floorMode)return saveLayout(items,before)
+  await saveFloor(props.roomId,versions.value,items)
+  try{await refreshMemberships()}catch{notice.value='บันทึกแล้ว แต่โหลดชื่อพื้นที่ไม่ได้ กรุณาโหลดใหม่'}
+}
 async function restore(direction:Direction){
   const scene=view
   if(!scene || busy.value || !history.value[direction].length)return
@@ -133,7 +176,7 @@ async function restore(direction:Direction){
   message.value=''
   feedback.value='กำลังบันทึก…'
   try{
-    const result=await replay(history.value,direction,locks.value,saveLayout)
+    const result=await replay(history.value,direction,locks.value,persist)
     history.value=result.next
     if(!view)return
     result.target.forEach((item,i)=>scene.place(result.codes[i],item.position))
@@ -165,7 +208,7 @@ async function save(){
       id:ids.value[key],position:scene.position(key)
     }))
     const before=[code,...followers].map(key=>({id:ids.value[key],position:originals.get(key)!}))
-    const result=await saveLayout(updates,before)
+    const result=await persist(updates,before)
     if(view)slot.value=view.freeSlot()
     history.value=record(history.value,{codes:[code,...followers],before,after:updates})
     updates.forEach((item,i)=>scene.place([code,...followers][i],item.position))
@@ -178,6 +221,10 @@ async function save(){
     if(!turning.value)configureGrid()
   }finally{saving.value=false}
 }
+function chooseFromList(code:string){
+  choose(code)
+  if(props.floorMode)view?.focus(code)
+}
 function choose(code:string){
   if(!ready.value || editing.value || updating.value)return
   message.value='' 
@@ -189,14 +236,31 @@ onMounted(async()=>{
   window.addEventListener('keydown',shortcut)
   const {signal}=controller
   try{
-    const [res,locations]=await Promise.all([fetch('/api/assets/rooms/'+props.roomId,{signal}),fetch('/api/locations',{signal})])
-    if(!res.ok||!locations.ok)throw Error()
-    const assets:RoomItem[]=await res.json()
-    const room=(await locations.json()).find((r:{kind:string,id:string})=>r.kind==='room'&&r.id===props.roomId)
-    if(!room)throw Error()
+    let assets:RoomItem[],width:number,depth:number,walls=false,height:number|undefined
+    const locations=await fetch('/api/locations',{signal})
+    if(!locations.ok)throw Error()
+    const place=(await locations.json()).find((r:{kind:string,id:string})=>r.kind===(props.floorMode?'floor':'room')&&r.id===props.roomId)
+    if(!place)throw Error()
+    if(props.floorMode){
+      const result=await fetch(floorPath(props.roomId)+'/size',{signal})
+      if(!result.ok)throw Error()
+      const size=await result.json()
+      if(!size.width||!size.depth){dimensions.value=null;return}
+      width=size.width;depth=size.depth;height=place.pose?.floorHeight??3
+      dimensions.value={width,depth}
+      const rows=await refreshMemberships()
+      for(const row of rows)versions.value.set(row.placement.assetId,row.placement.version)
+      assets=rows.map(unpack)
+    }else{
+      const res=await fetch('/api/assets/rooms/'+props.roomId,{signal})
+      if(!res.ok)throw Error()
+      assets=await res.json()
+      width=place.roomPose?.width??5.2
+      depth=place.roomPose?.depth??4
+      walls=enclosed(place.spaceType)
+    }
     if(signal.aborted)return
-    const width=room.roomPose?.width??5.2,depth=room.roomPose?.depth??4
-    try{view=office(host.value!,choose,sync,code=>{collision.value=code},assets,width,depth,enclosed(room.spaceType))}
+    try{view=office(host.value!,choose,sync,code=>{collision.value=code},assets,width,depth,walls,height,floorSpaces.value)}
     catch{failed.value=true;return}
     const scene=view
     codes.value=assets.map(a=>a.assetCode)
@@ -206,8 +270,9 @@ onMounted(async()=>{
       parents.value[c]=a.parentAssetId??null
       ids.value[c]=a.assetId
       locks.value[c]=a.locked
-      if(a.positionX!=null)scene.place(c,{x:a.positionX,y:a.positionY,z:a.positionZ,rotationX:a.rotationX,rotationY:a.rotationY,rotationZ:a.rotationZ})
+      if(a.positionX!=null)scene.place(c,{x:a.positionX,y:a.positionY,z:a.positionZ,rotationX:a.rotationX,rotationY:a.rotationY,rotationZ:a.rotationZ},false)
     }
+    scene.select('')
     const models=assets.filter(a=>a.modelId)
     if(models.length){
       const catalog=await fetch('/api/catalog',{signal}).then(r=>r.json()).catch(()=>null)
@@ -218,15 +283,16 @@ onMounted(async()=>{
         try{
           if(!entry?.fileName)throw Error()
           await scene.model(a.assetCode,a.modelId!,entry.scale??1,signal)
-        }catch{missing.push(a.assetCode)}
+        }catch(e){if(!signal.aborted)console.warn('GLB',a.assetCode,e);missing.push(a.assetCode)}
       }
       if(missing.length)notice.value='ใช้รูปทรงสำรองแทน GLB ของ '+missing.join(', ')
     }
     if(signal.aborted)return
     slot.value=scene.freeSlot()
     ready.value=true
+    if(props.floorMode)configureGrid()
     if(props.focusCode && codes.value.includes(props.focusCode))choose(props.focusCode)
-  }catch{if(!signal.aborted)loadError.value='โหลดทรัพย์สินไม่ได้ โปรดตรวจสอบ Backend แล้วเปิดห้องใหม่'}
+  }catch{if(!signal.aborted)loadError.value='โหลดข้อมูลไม่ได้ โปรดตรวจสอบ Backend แล้วเปิดพื้นที่ใหม่'}
 })
 type RoomItem={assetCode:string,assetName:string,assetId:number,locked:boolean,parentAssetId?:number|null,modelId?:string|null,
   positionX:number|null,positionY:number,positionZ:number,rotationX:number,rotationY:number,rotationZ:number}
@@ -265,16 +331,33 @@ function stopResize(e:PointerEvent){
 }
 </script>
 <template>
-<section class="room panel" :style="{'--sidebar':sidebar+'px'}">
+<section v-if="floorMode" class="floor-title panel">
+<strong>{{roomLabel}}</strong>
+<SpaceEditor v-if="dimensions" :floor-id="roomId" :size="dimensions" :label="roomLabel"
+ :disabled="editing||saving||updating||(!ready&&!failed)" @closed="emit('changed',selected)"/>
+<FloorSize v-if="dimensions!==undefined" :current="dimensions" :id="roomId" :disabled="editing||saving||updating" @saved="emit('changed',selected)"/>
+<button :disabled="editing||saving||updating" @click="emit('changed',selected)">โหลดใหม่</button>
+</section>
+<section v-if="dimensions!==null" class="room panel" :class="{floor:floorMode}" :style="{'--sidebar':sidebar+'px'}">
 <div>
 <div class="history">
+<template v-if="floorMode">
+<button :disabled="busy" :aria-pressed="!top" @click="switchView(false)">3D</button>
+<button :disabled="busy" :aria-pressed="top" @click="switchView(true)">2D · ด้านบน</button>
+<template v-if="floorSpaces.length">
+<label><input type="checkbox" v-model="showWalls" :disabled="top"> ผนัง</label>
+<label><input type="checkbox" v-model="showNames"> ชื่อพื้นที่</label>
+</template>
+<label><input type="checkbox" v-model="showGrid" :disabled="!gridCm"> ตาราง</label>
+<select aria-label="ระยะสแนป" v-model.number="gridCm"><option :value="0">อิสระ</option><option v-for="n in [1,5,10,25,50,100]" :key="n" :value="n">{{n}} ซม.</option></select>
+</template>
 <button title="⌘Z / Ctrl+Z" :disabled="busy || !history.undo.length" @click="restore('undo')"><Undo2/>ย้อนกลับ ({{history.undo.length}})</button>
 <button title="⇧⌘Z / Ctrl+Y" :disabled="busy || !history.redo.length" @click="restore('redo')"><Redo2/>ทำซ้ำ ({{history.redo.length}})</button>
 <div role="status">{{feedback}}</div>
 </div>
 <div ref="host" class="scene" v-show="!failed"></div>
 <p v-if="failed">เปิดฉากไม่ได้ กรุณาตรวจสอบการรองรับ WebGL 2 ของเบราว์เซอร์</p>
-<div class="bar">{{editing && turning?(horizontal?'ลากซ้าย–ขวาเพื่อหมุนรอบแกน Y':direct?'ลากเพื่อหมุนอิสระ · กด Shift ค้างเพื่อหมุนทีละแกน (แนวนอน Y · แนวตั้ง X)':'ลากวงแหวน X แดง · Y เขียว · Z น้ำเงิน'):editing?'ลากลูกศรสีแดง X · เขียว Y · น้ำเงิน Z':'ลากเพื่อหมุน · เลื่อนเพื่อซูม · คลิกเพื่อเลือก'}}<button @click="view?.reset()">คืนมุมมอง</button></div>
+<div class="bar">{{editing && turning?(horizontal?'ลากซ้าย–ขวาเพื่อหมุนรอบแกน Y':direct?'ลากเพื่อหมุนอิสระ · กด Shift ค้างเพื่อหมุนทีละแกน (แนวนอน Y · แนวตั้ง X)':'ลากวงแหวน X แดง · Y เขียว · Z น้ำเงิน'):editing?(top?'ลากลูกศร X หรือ Z เพื่อย้าย':'ลากลูกศรสีแดง X · เขียว Y · น้ำเงิน Z'):top?'ลากเพื่อเลื่อนแปลน · เลื่อนเพื่อซูม':'ลากเพื่อหมุน · เลื่อนเพื่อซูม · คลิกเพื่อเลือก'}}<button @click="view?.reset()">คืนมุมมอง</button></div>
 </div>
 <aside id="room-assets">
 <div class="splitter" role="separator" tabindex="0" aria-orientation="vertical"
@@ -287,15 +370,20 @@ function stopResize(e:PointerEvent){
   @keydown.end.prevent="rememberWidth(400)" @keydown.enter.prevent="rememberWidth(260)"></div>
 <span>{{roomLabel||'ห้องทำงาน · ผังตัวอย่าง'}}</span>
 <p v-if="loadError" role="alert">{{loadError}}</p>
-<p v-else-if="!ready&&!failed">กำลังโหลดห้อง…</p>
+<p v-else-if="!ready&&!failed">กำลังโหลดพื้นที่…</p>
 <p v-if="notice">{{notice}}</p>
-<RoomAssets v-if="ready" :room-id="roomId" :disabled="busy" :selected="selected" :id="ids[selected]"
- :blocked="!!locks[selected]||parents[selected]!=null||children.length>0" :x="slot.x" :z="slot.z" @changed="emit('changed',$event)"/>
-<p v-if="ready&&!codes.length">ยังไม่มีทรัพย์สินในห้อง</p>
-<button v-for="code in codes" :key="code" :disabled="editing || updating" :aria-pressed="selected===code" @click="choose(code)">
+<RoomAssets v-if="ready" :floor-mode="floorMode" :group="floorMode?floorGroup:[]" :room-id="roomId" :disabled="busy" :selected="selected" :id="ids[selected]"
+ :blocked="!!locks[selected]||parents[selected]!=null||(floorMode?children.some(c=>locks[c]):children.length>0)" :x="slot.x" :z="slot.z" @changed="emit('changed',$event)"/>
+<p v-if="ready&&!codes.length">ยังไม่มีทรัพย์สินในพื้นที่</p>
+<input v-if="floorMode&&ready" type="search" v-model="query" placeholder="ค้นหารหัสหรือชื่อ" aria-label="ค้นหาบนชั้น">
+<div v-if="floorMode&&ready">{{filtered.length}} / {{codes.length}} รายการ</div>
+<div class="asset-list" :class="{limited:floorMode}">
+<button v-for="code in filtered" :key="code" :disabled="editing || updating" :aria-pressed="selected===code" @click="chooseFromList(code)">
 <strong>{{code}} <Lock v-if="locks[code]" aria-label="ล็อกแล้ว"/><LockOpen v-else-if="locks[code]===false" aria-label="ปลดล็อกอยู่"/></strong>{{names[code]??'กำลังโหลด…'}}</button>
+</div>
 <div v-if="ready && selected && ids[selected] && !failed" class="tools">
 <strong>{{selected}}</strong> · เมตร
+<div v-if="floorMode">{{memberships[selected]}}</div>
 <div>X {{coords.x}} · Y {{coords.y}} · Z {{coords.z}}</div>
 <div>X {{coords.rotationX}}° · Y {{coords.rotationY}}° · Z {{coords.rotationZ}}°</div>
 <fieldset v-if="!editing && supportsParents" class="grid-options" :disabled="updating || locks[selected]">
@@ -341,16 +429,20 @@ function stopResize(e:PointerEvent){
 <button v-else @click="view?.rotate({rotationX:0,rotationY:0,rotationZ:0})">ตั้งตรงทุกแกน</button>
 </fieldset>
 <fieldset v-else :disabled="saving" class="grid-options">
+<div v-if="floorMode" class="turns">
+<label v-for="axis in moveAxes" :key="axis">{{axis.toUpperCase()}}
+<input type="number" step="0.01" :value="coords[axis]" @change="inputPosition($event,axis)"></label>
+</div>
 <label>ระยะสแนป X / Z
 <select v-model.number="gridCm">
 <option :value="0">เลื่อนอิสระ</option>
-<option v-for="cm in [1,5,10,25,50]" :key="cm" :value="cm">{{cm}} ซม.</option>
+<option v-for="cm in [1,5,10,25,50,100]" :key="cm" :value="cm">{{cm}} ซม.</option>
 </select></label>
 <label><input type="checkbox" v-model="showGrid" :disabled="!gridCm"> แสดงเส้นตาราง</label>
 <button :disabled="!gridCm" @click="view?.alignGrid()">จัด X / Z เข้าตาราง</button>
 <small>แกน Y ปรับความสูงได้อิสระ</small>
 </fieldset>
-<div v-if="collision==='ROOM'" class="danger" role="alert">ชิดขอบห้องเกินไป กรุณาย้ายออกจากผนังก่อนหมุน</div>
+<div v-if="collision==='ROOM'" class="danger" role="alert">วัตถุเกินขอบเขตพื้นที่ กรุณาตรวจสอบขนาดและตำแหน่ง</div>
 <div v-else-if="collision" class="danger" role="alert">ชน {{collision}} · {{names[collision]}} กรุณาปรับตำแหน่งหรือมุมหมุน</div>
 <button class="primary" :disabled="saving" @click="save">บันทึก</button>
 <button :disabled="saving" @click="cancel">ยกเลิก</button>
@@ -361,6 +453,16 @@ function stopResize(e:PointerEvent){
 </section>
 </template>
 <style scoped>
+.floor-title{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:12px 16px;margin-bottom:12px}
+.floor-title strong{margin-right:auto}
+.history label{display:flex;align-items:center;gap:6px}
+.history input{width:auto}
+.history select{font:inherit;color:inherit;border:1px solid #ccd9ea;border-radius:7px;padding:7px}
+.history button[aria-pressed=true]{background:#095dc6;color:white}
+.asset-list{display:grid;gap:4px;grid-column:1/-1}
+.asset-list.limited{max-height:24vh;overflow:auto}
+.asset-list button{width:100%}
+aside input[type=search]{grid-column:1/-1}
 .room{display:grid;grid-template-columns:minmax(0,1fr) var(--sidebar)}
 .scene{height:clamp(390px,calc(100dvh - 340px),1000px);overflow:hidden;cursor:grab}
 .splitter{position:absolute;inset:0 auto 0 -8px;width:16px;z-index:2;cursor:col-resize;touch-action:none;user-select:none;display:grid;place-items:center}
@@ -380,7 +482,7 @@ button[aria-pressed=true]{background:#e2efff;box-shadow:inset 3px 0 #065fc8}
   .scene{height:clamp(280px,min(52dvh,90vw),540px)}
   aside{border-left:0;border-top:1px solid #e5ebf3;padding:12px;grid-template-columns:repeat(2,minmax(0,1fr))}
   aside>span,.tools{grid-column:1/-1}
-  aside>button{padding:8px;font-size:14px}
+  aside .asset-list button{padding:8px;font-size:14px}
   .tools{grid-row:2;border:0}
   .history button{padding:8px;gap:4px;font-size:13px;flex:1}
   .history>div:empty{display:none}
@@ -393,7 +495,8 @@ fieldset{margin:8px 0;padding:0;border:0;min-width:0}
 .turns button{background:#e2efff;color:#095dc6}
 .grid-options{display:grid;gap:8px}
 .grid-options select{display:block;width:100%;font:inherit;padding:6px;border:1px solid #bbcddd;border-radius:6px;background:white;color:inherit}
-.grid-options input{width:auto;accent-color:#095dc6}
+.grid-options input[type=checkbox]{width:auto;accent-color:#095dc6}
+.turns input{min-width:0;width:100%}
 .grid-options button{margin:0;background:#e2efff;color:#095dc6}
 .grid-options small{color:#526580;border:none;letter-spacing:0;font-size:13px;padding:0;margin:0}
 .linked{padding:9px;background:#edf5ff;border-radius:8px;margin:8px 0;font-size:13px}
@@ -402,10 +505,13 @@ fieldset{margin:8px 0;padding:0;border:0;min-width:0}
 .history{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:10px;color:#305077;font-size:14px}
 .history button{background:#e9f2ff;color:#085ecf}
 .history button:enabled:hover{background:#d6e7ff}
-aside>button strong{display:flex;align-items:center;gap:5px;max-width:100%}
-aside>button{white-space:normal;line-height:1.5}
+aside .asset-list button strong{display:flex;align-items:center;gap:5px;max-width:100%}
+aside .asset-list button{white-space:normal;line-height:1.5}
 .tools button{max-width:100%;padding-inline:8px}
 @media(min-width:821px){
+  .floor aside{max-height:max(560px,calc(100dvh - 270px));overflow-y:auto}
+  .floor .splitter{left:0;width:10px}
+  .floor .scene{height:clamp(400px,calc(100dvh - 410px),1000px)}
   .room>div:first-child{display:flex;flex-direction:column}
   .scene{flex:1 0 auto;position:relative}
   .scene :deep(canvas){position:absolute;inset:0}

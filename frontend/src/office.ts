@@ -1,3 +1,5 @@
+import {spaceScene} from './spaceScene'
+import type {Space} from './spaceGeometry'
 import { blocked, part } from './collision'
 import { gridCoordinate } from './grid'
 import { TransformControls } from 'three/addons/controls/TransformControls.js'
@@ -5,7 +7,7 @@ import * as T from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 
 import {roomObjects} from './roomObjects'
-export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>void,warn:(code:string)=>void,assets:{assetCode:string,modelId?:string|null}[],width=5.2,depth=4,withWalls=true){
+export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>void,warn:(code:string)=>void,assets:{assetCode:string,modelId?:string|null}[],width=5.2,depth=4,withWalls=true,floorHeight?:number,spaces:Space[]=[]){
   const w=width/2,d=depth/2
   const fitScale=Math.max(1,width/5.2,depth/4)
   const renderer=new T.WebGLRenderer({antialias:true})
@@ -17,18 +19,37 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
   const scene=new T.Scene()
   scene.background=new T.Color(0xe8eff7)
   const camera=new T.PerspectiveCamera(35,1,.05,80)
-  const controls=new OrbitControls(camera,canvas)
+  const orbit=new OrbitControls(camera,canvas)
+  const plan=new T.OrthographicCamera(-1,1,1,-1,.01,100*fitScale)
+  plan.up.set(0,0,-1)
+  const pan=new OrbitControls(plan,canvas)
+  pan.enableRotate=false
+  pan.mouseButtons.LEFT=T.MOUSE.PAN
+  pan.minZoom=.2
+  pan.maxZoom=200
+  pan.enabled=false
+  let controls=orbit
+  let top=false
+  const activeCamera=()=>top?plan:camera
   controls.maxPolarAngle=Math.PI*.48
   controls.minDistance=1
   controls.maxDistance=19*fitScale
   camera.far=80*fitScale
   camera.updateProjectionMatrix()
-  const draw=()=>renderer.render(scene,camera)
+  const draw=()=>renderer.render(scene,activeCamera())
   const sun=new T.DirectionalLight(0xfff3df,2.2)
   sun.position.set(3,7,4)
   sun.castShadow=true
   sun.shadow.mapSize.set(1024,1024)
   scene.add(sun,new T.HemisphereLight(0xffffff,0xbac4df,1.85))
+  const boundaries=spaceScene(scene,spaces,width,depth)
+  let showWalls=true,showNames=true
+  function showSpaces(walls:boolean,names:boolean){
+    showWalls=walls
+    showNames=names
+    boundaries.show(walls&&!top,names)
+    draw()
+  }
   const objects=roomObjects(scene,assets,width,depth,draw)
   if(!withWalls)for(const obj of objects.shell.children)obj.visible=obj.position.y<=0
   const {groups,codes,model,geometry,wall,side}=objects
@@ -51,7 +72,7 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
     grid.geometry.dispose()
     grid.geometry=new T.BufferGeometry()
     grid.geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
-    grid.visible=visible && step>0 && !!gizmo.object && gizmo.getMode()==='translate'
+    grid.visible=visible && step>0 && (floorHeight!=null || (!!gizmo.object && gizmo.getMode()==='translate'))
     draw()
   }
   scene.add(gizmo.getHelper())
@@ -82,11 +103,12 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
     })
     return boxes
   }
+  let fixed:{code:string,boxes:ReturnType<typeof parts>}[]=[]
   function obstacle(g:T.Object3D,verify=false){
     const target=g.position.clone(), rotation=g.quaternion.clone()
     const translating=rotation.angleTo(orientation)<1e-7
     const back=previous.clone().sub(target).toArray()
-    const others=groups.filter(o=>o!==g && o.parent===scene).map(o=>({code:o.userData.code as string,boxes:parts(o)}))
+    const others=fixed
     // Permit separation of pre-existing overlaps, e.g. the switch mounted in the rack.
     g.position.copy(previous)
     g.quaternion.copy(orientation)
@@ -108,13 +130,19 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
     g.quaternion.copy(rotation)
     return ''
   }
+  function inside(g:T.Object3D){
+    const bounds=new T.Box3().setFromObject(g)
+    return bounds.min.x>=-w-.00001 && bounds.max.x<=w+.00001 &&
+      bounds.min.z>=-d-.00001 && bounds.max.z<=d+.00001 &&
+      bounds.min.y>=-.00001 && bounds.max.y<=(floorHeight??2.4)+.00001
+  }
   function verifyPose(){
     const g=gizmo.object
     if(!g)return false
     const before=g.position.clone(),oldAngles=g.rotation.clone()
     setAngles(g,position(g.userData.code))
     const exact=g.rotation.clone()
-    const hit=obstacle(g,true)
+    const hit=floorHeight!=null&&!inside(g)?'ROOM':obstacle(g,true)
     g.rotation.copy(hit?oldAngles:exact)
     if(hit)g.position.copy(before)
     warn(hit)
@@ -129,8 +157,14 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
     const bounds=new T.Box3().setFromObject(g)
     const delta=new T.Vector3()
     for(const axis of ['x','y','z'] as const){
-      const lo={x:-w*2.52/2.6,y:0,z:-d*.96}[axis]
-      const hi={x:w,y:2.4,z:d}[axis]
+      const lo={x:withWalls?-w*2.52/2.6:-w,y:0,z:withWalls?-d*.96:-d}[axis]
+      const hi={x:w,y:floorHeight??2.4,z:d}[axis]
+      if(bounds.max[axis]-bounds.min[axis]>hi-lo+.00001){
+        g.position.copy(previous)
+        g.rotation.copy(accepted)
+        warn('ROOM')
+        return
+      }
       const quantize=gizmo.getMode()==='translate' && axis!=='y' && axes.includes(axis.toUpperCase())
       const value=g.position[axis]
       delta[axis]=gridCoordinate(value,quantize?spacing:0,
@@ -158,19 +192,23 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
     else setAngles(gizmo.object,a)
     updatePose()
   }
+  const byCode=new Map(groups.map((g,i)=>[codes[i],g] as const))
   groups.forEach((g,i)=>g.userData.code=codes[i])
   function position(code:string){
-    const group=groups[codes.indexOf(code)]
+    const group=byCode.get(code)!
     const p=group.position,r=group.rotation
-    const deg=(n:number)=>T.MathUtils.euclideanModulo(Math.round(T.MathUtils.radToDeg(n)),360)
+    const deg=(n:number)=>{
+      const angle=T.MathUtils.radToDeg(n)
+      return +T.MathUtils.euclideanModulo(floorHeight==null?Math.round(angle):angle,360).toFixed(5)%360
+    }
     return {rotationX:deg(r.x),rotationY:deg(r.y),rotationZ:deg(r.z),
       x:+p.x.toFixed(5),y:+(p.y-group.userData.offset).toFixed(5),z:+p.z.toFixed(5)}
   }
-  function place(code:string,p:Angles & {x:number,y:number,z:number}){
-    const g=groups[codes.indexOf(code)]
+  function place(code:string,p:Angles & {x:number,y:number,z:number},render=true){
+    const g=byCode.get(code)!
     setAngles(g,p)
     g.position.set(p.x,p.y+g.userData.offset,p.z)
-    draw()
+    if(render)draw()
   }
   let free=false, pointer=-1
   function mode(direct:boolean){
@@ -186,15 +224,19 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
   function edit(code:string,turn=false,direct=true,flat=false,children:string[]=[]){
     for(const child of followers)scene.attach(child)
     followers=[]
+    fixed=[]
     horizontal=!!code && turn && flat
-    grid.visible=false
+    if(floorHeight==null)grid.visible=false
     if(code){
-      const group=groups[codes.indexOf(code)]
-      followers=children.map(child=>groups[codes.indexOf(child)])
+      const group=byCode.get(code)!
+      followers=children.map(child=>byCode.get(child)!)
       for(const child of followers)group.attach(child)
+      fixed=groups.filter(o=>o!==group && o.parent===scene)
+        .map(o=>({code:o.userData.code as string,boxes:parts(o)}))
       locked.copy(group.rotation)
       remember(group)
       pivot.copy(group.position)
+      gizmo.showY=!top||turn
       gizmo.setMode(turn?'rotate':'translate')
       gizmo.attach(group)
     }else gizmo.detach()
@@ -209,7 +251,7 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
   outline.visible=false
   scene.add(outline)
   function select(code:string){
-    const group=groups[codes.indexOf(code)]
+    const group=byCode.get(code)!
     outline.visible=!!group
     if(group)outline.box.setFromObject(group).expandByScalar(.035)
     draw()
@@ -219,8 +261,43 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
     side.visible=withWalls&&camera.position.x>-.985*w
     draw()
   }
-  controls.addEventListener('change',refresh)
+  orbit.addEventListener('change',refresh)
+  pan.addEventListener('change',refresh)
+  function topView(enabled:boolean){
+    controls.enabled=false
+    top=enabled
+    boundaries.show(showWalls&&!top,showNames)
+    controls=top?pan:orbit
+    controls.enabled=!free
+    gizmo.camera=activeCamera()
+    gizmo.showY=!top
+    reset()
+  }
+  function focus(code:string){
+    const group=byCode.get(code)!
+    if(!group)return
+    const bounds=new T.Box3().setFromObject(group)
+    const center=bounds.getCenter(new T.Vector3())
+    const radius=Math.max(1,bounds.getSize(new T.Vector3()).length())
+    controls.target.copy(center)
+    if(top){
+      plan.position.copy(center).add(new T.Vector3(0,20*fitScale,0))
+      plan.zoom=T.MathUtils.clamp(Math.min(plan.right,plan.top)/radius,.2,200)
+      plan.updateProjectionMatrix()
+    }else camera.position.copy(center).add(new T.Vector3(1,1.5,2).multiplyScalar(radius))
+    controls.update()
+    refresh()
+  }
   function reset(){
+    if(top){
+      pan.target.set(0,0,0)
+      plan.position.set(0,20*fitScale,0)
+      plan.zoom=1
+      plan.updateProjectionMatrix()
+      pan.update()
+      refresh()
+      return
+    }
     controls.target.set(0,.8,0)
     camera.position.set(4.6,5.3,7.1).multiplyScalar(fitScale*Math.max(1,1.16/camera.aspect))
     controls.update()
@@ -235,6 +312,12 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
       const scale=fit(aspect)/fit(camera.aspect)
       camera.position.sub(controls.target).multiplyScalar(scale).add(controls.target)
     }
+    const half=Math.max(w/aspect,d)*1.1
+    plan.top=half
+    plan.bottom=-half
+    plan.right=half*aspect
+    plan.left=-plan.right
+    plan.updateProjectionMatrix()
     camera.aspect=aspect
     camera.updateProjectionMatrix()
     renderer.setSize(host.clientWidth,host.clientHeight)
@@ -286,7 +369,7 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
     x=e.clientX;y=e.clientY
     const angle=axis.length()*Math.PI/300
     if(!angle)return
-    axis.normalize().applyQuaternion(camera.quaternion)
+    axis.normalize().applyQuaternion(activeCamera().quaternion)
     gizmo.object.rotateOnWorldAxis(axis,angle)
     updatePose()
   }
@@ -297,8 +380,13 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
     if(gizmo.object)return
     if(Math.hypot(e.clientX-x,e.clientY-y)>5)return
     const r=canvas.getBoundingClientRect()
-    ray.setFromCamera(new T.Vector2((e.clientX-r.left)*2/r.width-1,1-(e.clientY-r.top)*2/r.height),camera)
+    ray.setFromCamera(new T.Vector2((e.clientX-r.left)*2/r.width-1,1-(e.clientY-r.top)*2/r.height),activeCamera())
     pick(ray.intersectObjects(groups,true)[0]?.object.userData.code??'')
+  }
+  function translate(axis:'x'|'y'|'z',value:number){
+    if(!gizmo.object||gizmo.getMode()!=='translate'||!Number.isFinite(value))return
+    gizmo.object.position[axis]=value+(axis==='y'?gizmo.object.userData.offset:0)
+    updatePose(axis.toUpperCase())
   }
   function freeSlot(){
     const occupied=groups.map(g=>new T.Box3().setFromObject(g).expandByScalar(.21))
@@ -312,14 +400,22 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
     }
     return {x:0,z:0}
   }
-  return {freeSlot,model,verifyPose,configureGrid,alignGrid,mode,select,reset,rotate,edit,position,place,dispose(){
+  function sampleFrame(angle:number){
+    const distance=9*fitScale
+    camera.position.set(distance*Math.sin(angle),6*fitScale,distance*Math.cos(angle))
+    camera.lookAt(0,0,0)
+    draw()
+  }
+  return {sampleFrame,showSpaces,translate,topView,focus,freeSlot,model,verifyPose,configureGrid,alignGrid,mode,select,reset,rotate,edit,position,place,dispose(){
+    boundaries.dispose()
     objects.dispose()
     grid.geometry.dispose()
     grid.material.dispose()
     window.removeEventListener('keyup',releaseShift)
     gizmo.dispose()
     observer.disconnect()
-    controls.dispose()
+    orbit.dispose()
+    pan.dispose()
     outline.dispose()
     sun.shadow.dispose()
     renderer.dispose()

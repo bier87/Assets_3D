@@ -12,7 +12,8 @@ const FloorView=defineAsyncComponent(()=>import('./FloorView.vue'))
 type Kind='building'|'floor'|'room'
 type Row={spaceType?:SpaceKind|null,planLocked?:boolean|null,roomPose?:RoomPose|null,pose?:Pose|null,modelId?:string|null,kind:Kind,id:string,code:string,name:string,parentId:string|null,count:number}
 const emit=defineEmits<{open:[id:string,label:string]}>()
-const levels:Kind[]=['building','floor','room']
+const props=defineProps<{floorMode:boolean}>()
+const levels:Kind[]=props.floorMode?['building','floor']:['building','floor','room']
 const labels={building:'อาคาร',floor:'ชั้น',room:'พื้นที่'}
 const icons={building:Building2,floor:Layers,room:DoorOpen}
 const units={building:'ชั้น',floor:'พื้นที่',room:'ทรัพย์สิน'}
@@ -110,7 +111,7 @@ async function submit(){
 <div class="bar"><strong>{{trail||'โครงสร้างพื้นที่'}}</strong><button :disabled="loading" aria-label="โหลดพื้นที่ใหม่" @click="load"><RefreshCw/></button></div>
 <div v-if="loading" class="empty">กำลังโหลดพื้นที่…</div>
 <div v-else-if="problem" class="empty" role="alert">{{problem}}<button @click="load">ลองอีกครั้ง</button></div>
-<div v-else class="columns">
+<div v-else class="columns" :class="{pair:floorMode}">
 <section v-for="k in levels" :key="k">
 <div class="heading"><component :is="icons[k]" :size="20"/>{{labels[k]}} ({{items(k).length}})
 <button :disabled="parent(k)===''" @click="form(k)"><Plus/>เพิ่ม{{labels[k]}}</button></div>
@@ -129,16 +130,19 @@ async function submit(){
 </template>
 <div v-if="r.roomPose">X {{r.roomPose.positionX}} · Y {{r.roomPose.positionY}} · Z {{r.roomPose.positionZ}} ม. · {{r.roomPose.rotationY}}°</div>
 <div v-else-if="k==='room'" class="note">ยังไม่ได้ระบุตำแหน่ง</div>
-<div>{{r.count}} {{units[k]}}</div>
+<div v-if="!floorMode||k!=='floor'">{{r.count}} {{units[k]}}</div>
 </button>
 <ModelLink v-if="enclosed(r.spaceType)||r.modelId" :target="k" :id="r.id" :label="r.code+' · '+r.name" :model-id="r.modelId" @changed="load"/></div>
 <button :aria-label="'แก้ไข '+r.code" @click="form(k,r)"><Pencil/></button>
 <button class="danger" :aria-label="'ลบ '+r.code" :disabled="r.count>0 || r.id==='default-office'" :title="r.count?'มีข้อมูลอยู่ในพื้นที่':r.id==='default-office'?'ห้องเริ่มต้น':'ลบ'" @click="form(k,r,true)"><Trash2/></button>
 </div>
+<button v-if="floorMode && k==='floor' && selectedFloor" class="primary" @click="emit('open',selectedFloor.id,trail)"><Box/>เปิดแปลนชั้น 3D</button>
+<template v-if="!floorMode">
 <button v-if="k==='building' && selectedBuilding" class="primary" @click="overview='building'"><Building2/>ภาพรวมอาคาร 3D</button>
 <button v-if="k==='floor' && selectedFloor" @click="editPlan(chosen.room)"><Pencil/>จัดผังชั้น</button>
 <button v-if="k==='floor' && selectedFloor" class="primary" @click="overview='floor'"><Layers/>ภาพรวมชั้น 3D</button>
 <button v-if="k==='room' && chosen.room" class="primary" @click="emit('open',chosen.room,trail)"><Box/>เปิดพื้นที่ 3D</button>
+</template>
 </section>
 </div>
 </section>
@@ -199,6 +203,7 @@ async function submit(){
 .bar,.heading,.entry{display:flex;align-items:center;gap:6px;overflow-wrap:anywhere}
 .bar{justify-content:space-between}
 .columns{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid #dde5ef}
+@media(min-width:901px){.columns.pair{grid-template-columns:1fr 1fr}}
 .columns section{padding:16px;border-right:1px solid #dde5ef;min-height:320px}
 .heading{font-weight:600;margin-bottom:12px}
 .heading button{margin-left:auto;background:#edf5ff;color:#085ecf}

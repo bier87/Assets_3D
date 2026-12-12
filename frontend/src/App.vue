@@ -5,6 +5,17 @@ import Catalog from './Catalog.vue'
 import Locations from "./Locations.vue"
 import { Building2, Box, Plus, Search, Pencil, Trash2, ChevronLeft, ChevronRight, PackageOpen, X, RefreshCw } from 'lucide-vue-next'
 const Room=defineAsyncComponent(()=>import('./Room.vue'))
+const floorMode=ref(false),modeReady=ref(false),modeError=ref(false)
+async function loadMode(){
+  modeError.value=false
+  try{
+    const response=await fetch('/api/locations/layout-mode')
+    if(!response.ok && response.status!==404)throw Error()
+    floorMode.value=response.ok && (await response.json()).floorLayout===true
+    modeReady.value=true
+  }catch{modeError.value=true}
+}
+void loadMode()
 const catalogOpen=ref(false)
 const room=ref(false),locations=ref(false)
 const roomId=ref('default-office'),roomLabel=ref('')
@@ -71,7 +82,7 @@ async function submit(){
       body:deleting.value?undefined:JSON.stringify({assetCode:code.value.trim(),assetName:name.value.trim()})
     })
     if(!res.ok){
-      error.value=res.status===409?(deleting.value?'กรุณาถอดอุปกรณ์ออกจากกลุ่มก่อนลบทรัพย์สินหลัก':'กรุณาตรวจสอบรหัสซ้ำ'):res.status===404?'ไม่พบรายการนี้แล้ว':'ทำรายการไม่สำเร็จ กรุณาตรวจสอบข้อมูล'
+      error.value=res.status===409?(deleting.value?'ลบไม่ได้ กรุณาตรวจสอบกลุ่ม ตำแหน่ง และประวัติการย้าย':'กรุณาตรวจสอบรหัสซ้ำ'):res.status===404?'ไม่พบรายการนี้แล้ว':'ทำรายการไม่สำเร็จ กรุณาตรวจสอบข้อมูล'
       return
     }
     dialog.value?.close()
@@ -84,18 +95,20 @@ async function submit(){
 <template>
 <header><nav><Box :size="28"/> Assets 3D <small>LOCAL</small></nav></header>
 <main>
-<section class="title"><div><span>ASSET MANAGEMENT</span><h1>{{catalogOpen?'คลังโมเดล 3D':room?'ห้อง 3D':locations?'จัดการพื้นที่':'ทะเบียนทรัพย์สิน'}}</h1></div>
+<section class="title"><div><span>ASSET MANAGEMENT</span><h1>{{catalogOpen?'คลังโมเดล 3D':room?(floorMode?'แปลนชั้น 3D':'ห้อง 3D'):locations?'จัดการพื้นที่':'ทะเบียนทรัพย์สิน'}}</h1></div>
 <div class="actions">
 <button v-if="locations||room||catalogOpen" @click="back">{{room && locations?'กลับจัดการพื้นที่':'กลับทะเบียน'}}</button>
 <template v-else>
 <button @click="catalogOpen=true"><Box/>คลังโมเดล</button>
-<button @click="locations=true"><Building2/>จัดการพื้นที่</button>
-<button @click="openRoom('default-office','')"><Box/>ห้อง 3D</button>
+<button v-if="!floorMode" :disabled="!modeReady" @click="locations=true"><Building2/>จัดการพื้นที่</button>
+<button v-if="modeError" @click="loadMode">ลองโหลดโหมดอีกครั้ง</button>
+<button v-else-if="floorMode" class="primary" @click="locations=true"><Box/>เลือกชั้น 3D</button>
+<button v-else :disabled="!modeReady" @click="openRoom('default-office','')"><Box/>ห้อง 3D</button>
 <button class="primary" @click="openForm()"><Plus/>เพิ่มทรัพย์สิน</button>
 </template></div></section>
-<Locations ref="places" v-if="locations" v-show="!room" @open="openRoom"/>
+<div v-if="locations" v-show="!room"><Locations :floor-mode="floorMode" ref="places" @open="openRoom"/></div>
 <Catalog v-if="catalogOpen"/>
-<Room :key="roomVersion" :focus-code="focusCode" @changed="membershipChanged" v-else-if="room" :room-id="roomId" :room-label="roomLabel"/>
+<Room :floor-mode="floorMode" :key="roomVersion" :focus-code="focusCode" @changed="membershipChanged" v-else-if="room" :room-id="roomId" :room-label="roomLabel"/>
 <section v-else-if="!locations" class="panel">
 <div class="bar"><label class="search"><Search/><input type="search" placeholder="ค้นหารหัสหรือชื่อทรัพย์สิน" aria-label="ค้นหาทรัพย์สิน" maxlength="255" v-model="q"></label>
 <button @click="load" aria-label="โหลดใหม่"><RefreshCw/></button></div>
