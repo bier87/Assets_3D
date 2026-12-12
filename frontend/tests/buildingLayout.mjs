@@ -1,0 +1,25 @@
+import {stripTypeScriptTypes} from 'node:module'
+import {readFileSync} from 'node:fs'
+import assert from 'node:assert/strict'
+const read=name=>stripTypeScriptTypes(readFileSync(new URL('../src/'+name+'.ts',import.meta.url),'utf8'))
+const url=content=>'data:text/javascript,'+encodeURIComponent(content).replaceAll("'","%27")
+const {buildingLayout}=await import(url(read('buildingLayout').replace('./floors',url(read('floors')))))
+const floor=(id,n,y)=>({id,code:id,pose:{floorNumber:n,elevation:y,floorHeight:4,positionX:5,positionZ:-3,rotationY:90}})
+const inputs=[floor('L2',2,null),floor('B',0,-4),floor('L1',1,0)]
+const result=buildingLayout(inputs,[{id:'A',parentId:'L2'},{id:'B',parentId:'other'}])
+assert.deepEqual(result.map(s=>s.pose.elevation),[-4,0,4])
+assert.deepEqual(result.map(s=>s.rooms.length),[0,0,1])
+assert.equal(result[2].estimated,true)
+assert.equal(inputs[0].pose.elevation,null)
+assert.equal(result[1].pose.rotationY,90)
+assert.equal(result[1].pose.positionZ,-3)
+assert.deepEqual(buildingLayout([],[]),[])
+assert.deepEqual(buildingLayout([floor('A',1,0),floor('B',2,3)],[])[0].conflicts,['B'])
+console.log('Building layout passed')
+const {displayHeight,easeGap}=await import(url(read('buildingLayout').replace('./floors',url(read('floors')))))
+assert.deepEqual([-4,0,4].map((y,i)=>displayHeight(y,i,6)),[-4,6,16])
+assert.equal(displayHeight(6.5,1,0),6.5)
+assert.equal(easeGap(0,6,.5),3)
+assert.equal(easeGap(6,0,1),0)
+assert.equal(easeGap(0,6,2),6)
+console.log('Exploded view passed')

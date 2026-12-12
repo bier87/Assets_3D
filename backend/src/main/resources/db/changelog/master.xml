@@ -1,0 +1,205 @@
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="001-create-asset" author="assets3d">
+        <createSequence sequenceName="ASSET_SEQ" startValue="1" incrementBy="1"/>
+        <createTable tableName="ASSET">
+            <column name="ASSET_ID" type="BIGINT">
+                <constraints primaryKey="true" primaryKeyName="PK_ASSET" nullable="false"/>
+            </column>
+            <column name="ASSET_CODE" type="VARCHAR(50)">
+                <constraints nullable="false" unique="true" uniqueConstraintName="UK_ASSET_CODE"/>
+            </column>
+            <column name="ASSET_NAME" type="VARCHAR(255)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="CREATED_AT" type="TIMESTAMP" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+    </changeSet>
+    <changeSet id="002-asset-position" author="assets3d">
+        <addColumn tableName="ASSET">
+            <column name="POSITION_X" type="DECIMAL(15,5)"/>
+            <column name="POSITION_Y" type="DECIMAL(15,5)"/>
+            <column name="POSITION_Z" type="DECIMAL(15,5)"/>
+        </addColumn>
+    </changeSet>
+    <changeSet id="003-asset-heading" author="assets3d">
+        <addColumn tableName="ASSET">
+            <column name="ROTATION_Y" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+        </addColumn>
+    </changeSet>
+    <changeSet id="004-asset-tilt" author="assets3d">
+        <addColumn tableName="ASSET">
+            <column name="ROTATION_X" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="ROTATION_Z" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+        </addColumn>
+    </changeSet>
+    <changeSet id="005-asset-lock" author="assets3d">
+        <addColumn tableName="ASSET">
+            <column name="IS_LOCKED" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="LOCKED_BY" type="VARCHAR(255)"/>
+            <column name="LOCKED_AT" type="TIMESTAMP"/>
+        </addColumn>
+    </changeSet>
+    <changeSet id="006-asset-parent" author="assets3d">
+        <addColumn tableName="ASSET">
+            <column name="PARENT_ASSET_ID" type="BIGINT"/>
+        </addColumn>
+        <createIndex tableName="ASSET" indexName="IX_ASSET_PARENT">
+            <column name="PARENT_ASSET_ID"/>
+        </createIndex>
+        <addForeignKeyConstraint baseTableName="ASSET" baseColumnNames="PARENT_ASSET_ID"
+            referencedTableName="ASSET" referencedColumnNames="ASSET_ID"
+            constraintName="FK_ASSET_PARENT"/>
+    </changeSet>
+    <changeSet id="007-initial-office-links" author="assets3d">
+        <sql>
+            UPDATE ASSET SET PARENT_ASSET_ID =
+              (SELECT ASSET_ID FROM ASSET WHERE ASSET_CODE = 'OF-001')
+            WHERE ASSET_CODE IN ('IT-001','IT-002') AND PARENT_ASSET_ID IS NULL;
+            UPDATE ASSET SET PARENT_ASSET_ID =
+              (SELECT ASSET_ID FROM ASSET WHERE ASSET_CODE = 'IT-004')
+            WHERE ASSET_CODE = 'IT-003' AND PARENT_ASSET_ID IS NULL;
+        </sql>
+    </changeSet>
+    <changeSet id="008-location-tables" author="assets3d">
+        <createTable tableName="BUILDING">
+            <column name="BUILDING_ID" type="VARCHAR(36)"><constraints primaryKey="true" nullable="false"/></column>
+            <column name="LOCATION_CODE" type="VARCHAR(40)"><constraints nullable="false"/></column>
+            <column name="LOCATION_NAME" type="VARCHAR(150)"><constraints nullable="false"/></column>
+        </createTable>
+        <addUniqueConstraint tableName="BUILDING" columnNames="LOCATION_CODE" constraintName="UK_BUILDING_CODE"/>
+        <createTable tableName="BUILDING_FLOOR">
+            <column name="BUILDING_FLOOR_ID" type="VARCHAR(36)"><constraints primaryKey="true" nullable="false"/></column>
+            <column name="LOCATION_CODE" type="VARCHAR(40)"><constraints nullable="false"/></column>
+            <column name="LOCATION_NAME" type="VARCHAR(150)"><constraints nullable="false"/></column>
+            <column name="BUILDING_ID" type="VARCHAR(36)"><constraints nullable="false"/></column>
+        </createTable>
+        <addForeignKeyConstraint baseTableName="BUILDING_FLOOR" baseColumnNames="BUILDING_ID" referencedTableName="BUILDING" referencedColumnNames="BUILDING_ID" constraintName="FK_BUILDING_FLOOR_PARENT"/>
+        <addUniqueConstraint tableName="BUILDING_FLOOR" columnNames="BUILDING_ID,LOCATION_CODE" constraintName="UK_BUILDING_FLOOR_CODE"/>
+        <createTable tableName="ROOM">
+            <column name="ROOM_ID" type="VARCHAR(36)"><constraints primaryKey="true" nullable="false"/></column>
+            <column name="LOCATION_CODE" type="VARCHAR(40)"><constraints nullable="false"/></column>
+            <column name="LOCATION_NAME" type="VARCHAR(150)"><constraints nullable="false"/></column>
+            <column name="BUILDING_FLOOR_ID" type="VARCHAR(36)"><constraints nullable="false"/></column>
+        </createTable>
+        <addForeignKeyConstraint baseTableName="ROOM" baseColumnNames="BUILDING_FLOOR_ID" referencedTableName="BUILDING_FLOOR" referencedColumnNames="BUILDING_FLOOR_ID" constraintName="FK_ROOM_PARENT"/>
+        <addUniqueConstraint tableName="ROOM" columnNames="BUILDING_FLOOR_ID,LOCATION_CODE" constraintName="UK_ROOM_CODE"/>
+        <addColumn tableName="ASSET"><column name="ROOM_ID" type="VARCHAR(36)"/></addColumn>
+        <createIndex tableName="ASSET" indexName="IX_ASSET_ROOM"><column name="ROOM_ID"/></createIndex>
+        <addForeignKeyConstraint baseTableName="ASSET" baseColumnNames="ROOM_ID" referencedTableName="ROOM" referencedColumnNames="ROOM_ID" constraintName="FK_ASSET_ROOM"/>
+    </changeSet>
+    <changeSet id="009-office-location" author="assets3d">
+        <sql>
+            INSERT INTO BUILDING (BUILDING_ID,LOCATION_CODE,LOCATION_NAME) VALUES ('default-building','B001','อาคารตัวอย่าง');
+            INSERT INTO BUILDING_FLOOR (BUILDING_FLOOR_ID,BUILDING_ID,LOCATION_CODE,LOCATION_NAME) VALUES ('default-floor','default-building','F01','ชั้น 1');
+            INSERT INTO ROOM (ROOM_ID,BUILDING_FLOOR_ID,LOCATION_CODE,LOCATION_NAME) VALUES ('default-office','default-floor','R101','ห้องทำงาน');
+            UPDATE ASSET SET ROOM_ID='default-office' WHERE ROOM_ID IS NULL AND ASSET_CODE IN ('IT-001','IT-002','IT-003','IT-004','OF-001','OF-002');
+        </sql>
+    </changeSet>
+    <changeSet id="010-model-catalog" author="assets3d">
+        <createTable tableName="MODEL_CATEGORY">
+            <column name="ENTRY_ID" type="VARCHAR(36)"><constraints primaryKey="true" nullable="false"/></column>
+            <column name="ENTRY_CODE" type="VARCHAR(40)"><constraints nullable="false" unique="true" uniqueConstraintName="UK_MODEL_CATEGORY_CODE"/></column>
+            <column name="ENTRY_NAME" type="VARCHAR(150)"><constraints nullable="false"/></column>
+        </createTable>
+        <createTable tableName="MODEL_3D">
+            <column name="ENTRY_ID" type="VARCHAR(36)"><constraints primaryKey="true" nullable="false"/></column>
+            <column name="ENTRY_CODE" type="VARCHAR(40)"><constraints nullable="false" unique="true" uniqueConstraintName="UK_MODEL_3D_CODE"/></column>
+            <column name="ENTRY_NAME" type="VARCHAR(150)"><constraints nullable="false"/></column>
+            <column name="CATEGORY_ID" type="VARCHAR(36)"><constraints nullable="false"/></column>
+        </createTable>
+        <addForeignKeyConstraint baseTableName="MODEL_3D" baseColumnNames="CATEGORY_ID" referencedTableName="MODEL_CATEGORY" referencedColumnNames="ENTRY_ID" constraintName="FK_MODEL_CATEGORY"/>
+        <createIndex tableName="MODEL_3D" indexName="IX_MODEL_CATEGORY"><column name="CATEGORY_ID"/></createIndex>
+    </changeSet>
+    <changeSet id="011-model-categories" author="assets3d">
+        <insert tableName="MODEL_CATEGORY">
+            <column name="ENTRY_ID" value="IT"/>
+            <column name="ENTRY_CODE" value="IT"/>
+            <column name="ENTRY_NAME" value="คอมพิวเตอร์และจอภาพ"/>
+        </insert>
+        <insert tableName="MODEL_CATEGORY">
+            <column name="ENTRY_ID" value="NET"/>
+            <column name="ENTRY_CODE" value="NET"/>
+            <column name="ENTRY_NAME" value="อุปกรณ์เครือข่าย"/>
+        </insert>
+        <insert tableName="MODEL_CATEGORY">
+            <column name="ENTRY_ID" value="FUR"/>
+            <column name="ENTRY_CODE" value="FUR"/>
+            <column name="ENTRY_NAME" value="เฟอร์นิเจอร์"/>
+        </insert>
+        <insert tableName="MODEL_CATEGORY">
+            <column name="ENTRY_ID" value="SPACE"/>
+            <column name="ENTRY_CODE" value="SPACE"/>
+            <column name="ENTRY_NAME" value="อาคาร ชั้น และห้อง"/>
+        </insert>
+    </changeSet>
+    <changeSet id="012-glb-storage" author="assets3d">
+        <addColumn tableName="MODEL_3D">
+            <column name="FILE_KEY" type="VARCHAR(40)"/>
+            <column name="FILE_NAME" type="VARCHAR(255)"/>
+            <column name="FILE_BYTES" type="BIGINT"/>
+            <column name="MODEL_SCALE" type="DECIMAL(14,6)" defaultValueNumeric="1">
+                <constraints nullable="false"/>
+            </column>
+        </addColumn>
+    </changeSet>
+    <changeSet id="013-model-links" author="assets3d">
+        <addColumn tableName="BUILDING"><column name="MODEL_ID" type="VARCHAR(36)"/></addColumn>
+        <createIndex tableName="BUILDING" indexName="IX_BUILDING_MODEL"><column name="MODEL_ID"/></createIndex>
+        <addForeignKeyConstraint baseTableName="BUILDING" baseColumnNames="MODEL_ID" referencedTableName="MODEL_3D" referencedColumnNames="ENTRY_ID" constraintName="FK_BUILDING_MODEL"/>
+        <addColumn tableName="BUILDING_FLOOR"><column name="MODEL_ID" type="VARCHAR(36)"/></addColumn>
+        <createIndex tableName="BUILDING_FLOOR" indexName="IX_BUILDING_FLOOR_MODEL"><column name="MODEL_ID"/></createIndex>
+        <addForeignKeyConstraint baseTableName="BUILDING_FLOOR" baseColumnNames="MODEL_ID" referencedTableName="MODEL_3D" referencedColumnNames="ENTRY_ID" constraintName="FK_BUILDING_FLOOR_MODEL"/>
+        <addColumn tableName="ROOM"><column name="MODEL_ID" type="VARCHAR(36)"/></addColumn>
+        <createIndex tableName="ROOM" indexName="IX_ROOM_MODEL"><column name="MODEL_ID"/></createIndex>
+        <addForeignKeyConstraint baseTableName="ROOM" baseColumnNames="MODEL_ID" referencedTableName="MODEL_3D" referencedColumnNames="ENTRY_ID" constraintName="FK_ROOM_MODEL"/>
+        <addColumn tableName="ASSET"><column name="MODEL_ID" type="VARCHAR(36)"/></addColumn>
+        <createIndex tableName="ASSET" indexName="IX_ASSET_MODEL"><column name="MODEL_ID"/></createIndex>
+        <addForeignKeyConstraint baseTableName="ASSET" baseColumnNames="MODEL_ID" referencedTableName="MODEL_3D" referencedColumnNames="ENTRY_ID" constraintName="FK_ASSET_MODEL"/>
+    </changeSet>
+    <changeSet id="014-floor-placement" author="assets3d">
+        <addColumn tableName="BUILDING_FLOOR">
+            <column name="FLOOR_NUMBER" type="INTEGER"/>
+            <column name="ELEVATION" type="DECIMAL(12,3)"/>
+            <column name="FLOOR_HEIGHT" type="DECIMAL(12,3)"/>
+            <column name="POSITION_X" type="DECIMAL(12,3)"/>
+            <column name="POSITION_Z" type="DECIMAL(12,3)"/>
+            <column name="ROTATION_Y" type="DECIMAL(6,3)"/>
+        </addColumn>
+        <sql>
+            UPDATE BUILDING_FLOOR f SET FLOOR_NUMBER = (
+                SELECT COUNT(*) FROM BUILDING_FLOOR b
+                WHERE b.BUILDING_ID=f.BUILDING_ID AND b.LOCATION_CODE &lt;= f.LOCATION_CODE
+            )
+        </sql>
+        <addNotNullConstraint tableName="BUILDING_FLOOR" columnName="FLOOR_NUMBER" columnDataType="INTEGER"/>
+        <addUniqueConstraint tableName="BUILDING_FLOOR" columnNames="BUILDING_ID,FLOOR_NUMBER" constraintName="UK_FLOOR_NUMBER"/>
+    </changeSet>
+    <changeSet id="015-room-placement" author="assets3d">
+        <addColumn tableName="ROOM">
+            <column name="POSITION_X" type="DECIMAL(12,3)"/>
+            <column name="POSITION_Y" type="DECIMAL(12,3)"/>
+            <column name="POSITION_Z" type="DECIMAL(12,3)"/>
+            <column name="ROTATION_Y" type="DECIMAL(12,3)"/>
+            <column name="PLAN_WIDTH" type="DECIMAL(12,3)"/>
+            <column name="PLAN_DEPTH" type="DECIMAL(12,3)"/>
+        </addColumn>
+    </changeSet>
+    <changeSet id="016-floor-spaces" author="assets3d">
+        <addColumn tableName="ROOM">
+            <column name="SPACE_TYPE" type="VARCHAR(30)" defaultValue="ROOM"><constraints nullable="false"/></column>
+            <column name="PLAN_LOCKED" type="INT" defaultValueNumeric="0"><constraints nullable="false"/></column>
+        </addColumn>
+    </changeSet>
+</databaseChangeLog>

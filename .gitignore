@@ -1,0 +1,45 @@
+# macOS
+.DS_Store
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# Java / Maven
+backend/target/
+*.class
+hs_err_pid*
+
+# Node.js / Vue
+node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Application Logs
+logs/
+*.log
+
+# Uploaded Files
+storage/models/*
+storage/textures/*
+storage/images/*
+storage/documents/*
+
+# Keep empty directories
+!storage/**/.gitkeep
+
+# Database and Backups
+backups/
+*.dump
+*.dmp
+*.bak
+
+# Temporary Files
+*.tmp
+*.swp

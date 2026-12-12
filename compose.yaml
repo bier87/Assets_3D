@@ -1,0 +1,16 @@
+name: assets-3d
+services:
+  backend:
+    build: ./backend
+    volumes:
+      - ./storage/models:/data/models
+    environment:
+      SPRING_PROFILES_ACTIVE: ${APP_ENV:?APP_ENV required}
+      SPRING_DATASOURCE_URL: ${DB_URL:?DB_URL required}
+      SPRING_DATASOURCE_USERNAME: ${DB_USERNAME:?DB_USERNAME required}
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD required}
+      SPRING_JPA_SHOW_SQL: ${DB_SHOW_SQL:-false}
+      SPRING_JPA_HIBERNATE_DDL_AUTO: ${DB_DDL_AUTO:-validate}
+networks:
+  default:
+    driver: bridge
