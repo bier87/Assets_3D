@@ -5,23 +5,44 @@ import {searchAssets,type LocatedAsset} from './assetSearch'
 import {floorScene} from './floorScene'
 import type {Space} from './floorLayout'
 import type {Storey} from './buildingLayout'
-const props=defineProps<{floor:Space,rooms?:Space[],levels?:Storey[]}>()
+const props=defineProps<{floor:Space,floorMode?:boolean,rooms?:Space[],levels?:Storey[]}>()
 const rooms=computed(()=>props.levels?.flatMap(l=>l.rooms)??props.rooms??[])
 const sections=computed(()=>props.levels??[{floor:props.floor,rooms:rooms.value,pose:null,estimated:false,conflicts:[]}])
 const outside=ref(props.levels?.length===0)
 const gap=ref(0)
 const hidden=ref<string[]>([])
 const alpha=ref<Record<string,number>>(Object.fromEntries((props.levels??[]).map(l=>[l.floor.id,100])))
+const mode=ref<'stack'|'outside'|'glass'>('stack')
+const locked=ref(false)
+const hasExterior=ref(false)
+function changeMode(){
+  structure.value=assets.value=true
+  scene?.visibility(true,true)
+  selected.value=''
+  hidden.value=[]
+  gap.value=0
+  scene?.filter([])
+  scene?.separate(0)
+  scene?.exterior(mode.value!=='stack',mode.value==='outside')
+}
+function useStack(){
+  if(props.floorMode&&mode.value!=='stack'){
+    mode.value='stack'
+    scene?.exterior(false)
+  }
+}
 function applyFilter(){
   selected.value=''
   scene?.filter(hidden.value)
   scene?.fit()
 }
 function toggleLevel(id:string){
+  useStack()
   hidden.value=hidden.value.includes(id)?hidden.value.filter(k=>k!==id):[...hidden.value,id]
   applyFilter()
 }
 function explode(value:number){
+  useStack()
   gap.value=value
   selected.value=''
   if((props.levels?.length??0)-hidden.value.length<2)hidden.value=[]
@@ -29,6 +50,9 @@ function explode(value:number){
   scene?.separate(value)
 }
 function reset(){
+  locked.value=false
+  scene?.lockPivot(false)
+  useStack()
   query.value='' 
   hidden.value=[]
   outside.value=false
@@ -56,6 +80,7 @@ const query=ref('')
 const matches=computed(()=>ready.value&&scene?searchAssets(scene.inventory,query.value):[])
 const current=computed(()=>selected.value.startsWith('asset:')?scene?.inventory.find(a=>'asset:'+a.assetId===selected.value):undefined)
 function locate(a:LocatedAsset){
+  useStack()
   if(!scene||!ready.value)return
   selected.value='asset:'+a.assetId
   hidden.value=(props.levels??[]).filter(l=>l.floor.id!==a.floor.id).map(l=>l.floor.id)
@@ -71,6 +96,7 @@ function locate(a:LocatedAsset){
 }
 function focus(id='',top=false){
   if(!ready.value)return
+  if(!top&&props.levels?.length)useStack()
   selected.value=id
   if(props.levels && (id||!top)){
     const only=props.levels.find(l=>'floor:'+l.floor.id===id||l.rooms.some(r=>r.id===id))
@@ -80,14 +106,19 @@ function focus(id='',top=false){
   scene?.fit(id,top)
 }
 function visibility(){
-  if(!assets.value&&current.value)focus(current.value.room.id)
+  if(!assets.value&&current.value)focus(props.floorMode?'floor:'+current.value.floor.id:current.value.room.id)
   scene?.visibility(structure.value,assets.value)
 }
 onMounted(async()=>{
   dialog.value?.showModal()
   try{
-    scene=floorScene(host.value!,focus)
+    scene=floorScene(host.value!,focus,props.floorMode)
     await scene.load(props.floor,rooms.value,s=>warnings.value.push(s),props.levels)
+    hasExterior.value=scene.hasExterior
+    if(props.floorMode&&hasExterior.value&&!props.levels?.length){
+      mode.value='outside'
+      changeMode()
+    }
     ready.value=true
   }catch{error.value='เปิดภาพรวมไม่ได้ กรุณาตรวจสอบ WebGL และการเชื่อมต่อ'}
 })
@@ -105,9 +136,16 @@ onBeforeUnmount(()=>scene?.dispose())
 <button v-if="!levels" class="primary" @click="emit('edit',current?.room.id??selected)">จัดผังชั้น</button>
 <button :disabled="!ready" @click="focus()"><Scan/>ทั้ง{{title}}</button>
 <button :disabled="!ready" @click="focus('',true)"><MapIcon/>มุมบน</button>
-<label v-if="levels && floor.modelId"><input type="checkbox" v-model="outside" :disabled="!ready||gap>0||hidden.length>0" @change="toggleExterior"> ภายนอกอาคาร</label>
-<label><input type="checkbox" v-model="structure" :disabled="!ready" @change="visibility"> GLB ชั้นและห้อง</label>
-<label><input type="checkbox" v-model="assets" :disabled="!ready" @change="visibility"> ทรัพย์สิน</label>
+<label v-if="floorMode && hasExterior">มุมมอง
+<select v-model="mode" @change="changeMode">
+<option v-if="levels?.length" value="stack">ประกอบจากชั้น</option>
+<option value="outside">ภายนอกอาคาร</option>
+<option v-if="levels?.length" value="glass">อาคารโปร่งใส</option>
+</select></label>
+<label v-if="floorMode"><input type="checkbox" v-model="locked" :disabled="!ready" @change="scene?.lockPivot(locked)"> ล็อกจุดหมุน</label>
+<label v-if="!floorMode && levels && floor.modelId"><input type="checkbox" v-model="outside" :disabled="!ready||gap>0||hidden.length>0" @change="toggleExterior"> ภายนอกอาคาร</label>
+<label><input type="checkbox" v-model="structure" :disabled="!ready||mode==='outside'" @change="visibility"> {{floorMode?'โครงสร้างชั้น':'GLB ชั้นและห้อง'}}</label>
+<label><input type="checkbox" v-model="assets" :disabled="!ready||mode==='outside'" @change="visibility"> ทรัพย์สิน</label>
 </div>
 <div class="explode" v-if="levels?.length">
 <button :disabled="!ready||levels.length<2" @click="explode(gap?0:6)">{{gap?'ประกอบกลับ':'แยกชั้น'}}</button>
@@ -119,10 +157,11 @@ onBeforeUnmount(()=>scene?.dispose())
 <div class="status" v-if="ready && levels?.length && hidden.length===levels.length">ซ่อนทุกชั้นอยู่ · เลือกชั้นหรือกดทั้งอาคาร</div>
 <div class="status" v-else-if="error||!ready||(!(levels?.length??rooms.length)&&!floor.modelId)" role="status">{{error||(!ready?'กำลังประกอบโมเดล…':title+'นี้ยังไม่มีข้อมูลหรือโมเดล')}}</div>
 </div>
-<div class="hint">ลากเพื่อหมุน · เลื่อนเพื่อซูม · คลิกห้องเพื่อดูใกล้ขึ้น</div>
+<div class="hint">ลากเพื่อหมุน · เลื่อนเพื่อซูม · {{floorMode?'ดับเบิลคลิกเพื่อย้ายจุดหมุน':'คลิกห้องเพื่อดูใกล้ขึ้น'}}</div>
 </div>
 <aside>
-<strong v-if="levels">{{levels.length}} ชั้น · </strong><strong>{{rooms.length}} พื้นที่ · {{count}} ทรัพย์สิน</strong>
+<strong v-if="levels">{{levels.length}} ชั้น · </strong><strong v-if="floorMode">{{ready?scene?.inventory.length:'…'}} ทรัพย์สิน</strong>
+<strong v-else>{{rooms.length}} พื้นที่ · {{count}} ทรัพย์สิน</strong>
 <div class="finder">
 <label for="assetQuery">ค้นหาทรัพย์สินใน{{title}}</label>
 <input id="assetQuery" type="search" placeholder="รหัสหรือชื่อทรัพย์สิน" v-model="query" :disabled="!ready" @keydown.enter.prevent="matches.length && locate(matches[0])">
@@ -130,16 +169,17 @@ onBeforeUnmount(()=>scene?.dispose())
 <div role="status">{{matches.length?'พบ '+matches.length+' รายการ':'ไม่พบทรัพย์สินในข้อมูลที่โหลด'}}</div>
 <button v-for="a in matches" :key="a.assetId" class="entry" @click="locate(a)">
 <strong>{{a.assetCode}} · {{a.assetName}}</strong>
-{{a.floor.code}} / {{a.room.code}} · {{a.room.name}}
+{{a.floor.code}} <span v-if="!floorMode">/ {{a.room.code}} · {{a.room.name}}</span>
 </button>
 </div>
 <div v-else-if="current" class="detail" aria-live="polite">
 <strong>{{current.assetCode}} · {{current.assetName}}</strong>
 <div v-if="levels">{{floor.code}} · {{floor.name}}</div>
 <div>{{current.floor.code}} · {{current.floor.name}}</div>
-<div>{{current.room.code}} · {{current.room.name}}</div>
+<div v-if="!floorMode">{{current.room.code}} · {{current.room.name}}</div>
 <div>{{current.locked?'ล็อกตำแหน่งแล้ว':'ไม่ได้ล็อกตำแหน่ง'}}</div>
-<button class="primary" @click="emit('open',current.room.id)">เปิดพื้นที่ {{current.room.code}}</button>
+<button v-if="floorMode" class="primary" @click="emit('open',current.floor.id)">เปิดแปลนชั้น {{current.floor.code}}</button>
+<button v-else class="primary" @click="emit('open',current.room.id)">เปิดพื้นที่ {{current.room.code}}</button>
 </div>
 </div>
 <p v-if="rooms.some(r=>!r.roomPose)">ห้องที่ยังไม่มีพิกัดจะแสดงในตำแหน่งตัวอย่าง</p>
@@ -148,8 +188,9 @@ onBeforeUnmount(()=>scene?.dispose())
 <label v-if="levels" class="check"><input type="checkbox" :checked="!hidden.includes(level.floor.id)" :disabled="!ready" @change="toggleLevel(level.floor.id)"> แสดง {{level.floor.code}}</label>
 <button v-if="levels" class="entry level" :disabled="!ready" :aria-pressed="selected==='floor:'+level.floor.id" @click="focus('floor:'+level.floor.id)">
 <strong>{{level.floor.code}} · {{level.floor.name}}</strong>
-ระดับ {{level.pose?.elevation}} ม. {{level.estimated?'(ประมาณ)':''}} · {{level.rooms.length}} ห้อง
+ระดับ {{level.pose?.elevation}} ม. {{level.estimated?'(ประมาณ)':''}} <span v-if="!floorMode">· {{level.rooms.length}} ห้อง</span>
 </button>
+<button v-if="floorMode && selected==='floor:'+level.floor.id" class="primary" @click="emit('open',level.floor.id)">เปิดแปลนชั้น 3D</button>
 <label class="alpha" v-if="levels && !hidden.includes(level.floor.id)">ความทึบ
 <input type="range" min="10" max="100" step="5" v-model.number="alpha[level.floor.id]" :disabled="!ready" :aria-label="'ความทึบ '+level.floor.code" @input="scene?.opacity(level.floor.id,($event.target as HTMLInputElement).valueAsNumber)">
 {{alpha[level.floor.id]}}%</label>

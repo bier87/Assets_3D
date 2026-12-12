@@ -69,6 +69,20 @@ export function spaceScene(scene:T.Scene,rows:Space[],width:number,depth:number)
     labels.add(sprite)
   }
   return {
+    fitLabels(camera:T.PerspectiveCamera|T.OrthographicCamera,height:number){
+      if(!labels.visible||!height)return
+      camera.updateMatrixWorld()
+      const point=new T.Vector3()
+      for(const sprite of labels.children){
+        const depth=-point.copy(sprite.position).applyMatrix4(camera.matrixWorldInverse).z
+        const units=camera instanceof T.PerspectiveCamera?2*depth*Math.tan(T.MathUtils.degToRad(camera.fov/2)):(camera.top-camera.bottom)/camera.zoom
+        const size=Math.max(0,Math.min(labelWidth,units*136/height))
+        sprite.scale.set(size,size*104/512,1)
+      }
+    },
+    regions(visible:boolean){
+      for(const item of layer.children)if(item!==walls&&item!==labels)item.visible=visible
+    },
     show(showWalls:boolean,showNames:boolean){
       walls.visible=showWalls
       labels.visible=showNames

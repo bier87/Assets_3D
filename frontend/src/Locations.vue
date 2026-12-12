@@ -5,9 +5,12 @@ import {initialRoom,type RoomPose,type Kind as SpaceKind,kinds,overlaps,enclosed
 import {defaults,metres,overlap,type Pose} from './floors'
 import ModelLink from './ModelLink.vue' 
 import {ref,computed,onMounted,defineAsyncComponent} from 'vue'
-import {Building2,Layers,DoorOpen,Plus,Pencil,Trash2,Box,RefreshCw} from 'lucide-vue-next'
+import {Maximize,Building2,Layers,DoorOpen,Plus,Pencil,Trash2,Box,RefreshCw} from 'lucide-vue-next'
 import {buildingLayout} from './buildingLayout'
-const overview=ref<'building'|'floor'|null>(null)
+const overview=ref<'building'|'floor'|'full'|null>(null)
+const floorWorkspace=ref(false)
+const FloorWorkspace=defineAsyncComponent(()=>import('./FloorWorkspace.vue'))
+const BuildingFullscreen=defineAsyncComponent(()=>import('./BuildingFullscreen.vue'))
 const FloorView=defineAsyncComponent(()=>import('./FloorView.vue'))
 type Kind='building'|'floor'|'room'
 type Row={spaceType?:SpaceKind|null,planLocked?:boolean|null,roomPose?:RoomPose|null,pose?:Pose|null,modelId?:string|null,kind:Kind,id:string,code:string,name:string,parentId:string|null,count:number}
@@ -23,6 +26,8 @@ const dialog=ref<HTMLDialogElement>(), kind=ref<Kind>('building'), target=ref<Ro
 const code=ref(''),name=ref('')
 function parent(k:Kind){return k==='building'?null:k==='floor'?chosen.value.building:chosen.value.floor}
 function items(k:Kind){return rows.value.filter(r=>r.kind===k && r.parentId===parent(k))}
+const displayFloors=computed(()=>items('floor').sort((a,b)=>
+  (b.pose?.floorNumber??-Infinity)-(a.pose?.floorNumber??-Infinity)))
 const editing=ref(false),spaceType=ref<SpaceKind>('ROOM'),locked=ref(false)
 function editPlan(id:string){
   if(id)chosen.value.room=id
@@ -33,8 +38,14 @@ const roomPose=ref(initialRoom()), formVersion=ref(0)
 const peers=computed(()=>items('room').filter(r=>r.id!==target.value?.id))
 const collision=computed(()=>kind.value==='room'&&!remove.value&&peers.value.some(a=>a.roomPose&&overlaps(roomPose.value,a.roomPose)))
 const selectedBuilding=computed(()=>items('building').find(r=>r.id===chosen.value.building))
-const storeys=computed(()=>buildingLayout(items('floor'),rows.value.filter(r=>r.kind==='room')))
+const storeys=computed(()=>buildingLayout(items('floor'),props.floorMode?[]:rows.value.filter(r=>r.kind==='room')))
 function enterRoom(id:string){
+  if(props.floorMode){
+    overview.value=null
+    chosen.value.floor=id
+    emit('open',id,trail.value)
+    return
+  }
   const room=rows.value.find(r=>r.kind==='room'&&r.id===id)
   if(!room?.parentId)return
   overview.value=null
@@ -117,7 +128,7 @@ async function submit(){
 <button :disabled="parent(k)===''" @click="form(k)"><Plus/>เพิ่ม{{labels[k]}}</button></div>
 <p v-if="k==='floor' && stale" class="danger">อัปเดต Backend เพื่อบันทึกพิกัดชั้น</p>
 <p v-if="!items(k).length">{{parent(k)===''?'เลือก'+(k==='floor'?'อาคาร':'ชั้น')+'ก่อน':'ยังไม่มี'+labels[k]}}</p>
-<div v-for="r in items(k)" :key="r.id" class="entry" :class="{active:chosen[k]===r.id}">
+<div v-for="r in (k==='floor'?displayFloors:items(k))" :key="r.id" class="entry" :class="{active:chosen[k]===r.id}">
 <div class="details"><button class="row" :aria-pressed="chosen[k]===r.id" @click="select(r)">
 <strong>{{r.code}}</strong>{{r.name}}<div v-if="r.spaceType">{{kinds[r.spaceType]}} {{r.planLocked?' · ล็อกแล้ว':''}}</div>
 <template v-if="r.pose">
@@ -137,8 +148,10 @@ async function submit(){
 <button class="danger" :aria-label="'ลบ '+r.code" :disabled="r.count>0 || r.id==='default-office'" :title="r.count?'มีข้อมูลอยู่ในพื้นที่':r.id==='default-office'?'ห้องเริ่มต้น':'ลบ'" @click="form(k,r,true)"><Trash2/></button>
 </div>
 <button v-if="floorMode && k==='floor' && selectedFloor" class="primary" @click="emit('open',selectedFloor.id,trail)"><Box/>เปิดแปลนชั้น 3D</button>
-<template v-if="!floorMode">
+<button v-if="floorMode && k==='floor' && selectedFloor" @click="floorWorkspace=true"><Maximize/>เปิดแปลนชั้น 3D (Full Screen)</button>
 <button v-if="k==='building' && selectedBuilding" class="primary" @click="overview='building'"><Building2/>ภาพรวมอาคาร 3D</button>
+<button v-if="k==='building' && selectedBuilding" @click="overview='full'"><Maximize/>ภาพรวมอาคาร 3D (Full Screen)</button>
+<template v-if="!floorMode">
 <button v-if="k==='floor' && selectedFloor" @click="editPlan(chosen.room)"><Pencil/>จัดผังชั้น</button>
 <button v-if="k==='floor' && selectedFloor" class="primary" @click="overview='floor'"><Layers/>ภาพรวมชั้น 3D</button>
 <button v-if="k==='room' && chosen.room" class="primary" @click="emit('open',chosen.room,trail)"><Box/>เปิดพื้นที่ 3D</button>
@@ -148,7 +161,10 @@ async function submit(){
 </section>
 <FloorEditor v-if="editing && selectedFloor" :floor="selectedFloor" :rooms="items('room')" :start="chosen.room"
  :sources="storeys.filter(s=>s.floor.id!==chosen.floor && s.rooms.length)" @close="editing=false" @saved="editing=false;load()"/>
-<FloorView v-if="overview==='building' && selectedBuilding" :floor="selectedBuilding" :levels="storeys"
+<FloorWorkspace v-if="floorWorkspace && selectedBuilding && selectedFloor" :building="selectedBuilding.name" :floors="storeys.map(l=>l.floor)" :floor="selectedFloor" @switch="chosen.floor=$event" @close="floorWorkspace=false;load()"/>
+<BuildingFullscreen v-if="overview==='full' && selectedBuilding" :key="selectedBuilding.id" :building="selectedBuilding" :buildings="items('building')" :levels="storeys" :floor-mode="floorMode"
+ @switch="chosen.building=$event;reconcile()" @close="overview=null" @open="enterRoom"/>
+<FloorView v-if="overview==='building' && selectedBuilding" :floor="selectedBuilding" :levels="storeys" :floor-mode="floorMode"
  @close="overview=null" @open="enterRoom"/>
 <FloorView v-else-if="overview==='floor' && selectedFloor" :floor="selectedFloor" :rooms="items('room')" @edit="editPlan"
  @close="overview=null" @open="enterRoom"/>

@@ -2,7 +2,7 @@
 import {ref,onBeforeUnmount} from 'vue'
 import {floorError,groupChanges,initialGroup,placeGroup,saveChanges,type Placement,type Relative} from './floorAssets'
 type Item={parentAssetId?:number|null,assetId:number,assetCode:string,assetName:string}
-const props=defineProps<{floorMode?:boolean,group:Placement[],roomId:string,disabled:boolean,selected:string,id?:number,blocked:boolean,x:number,z:number}>()
+const props=defineProps<{studio?:boolean,floorMode?:boolean,group:Placement[],roomId:string,disabled:boolean,selected:string,id?:number,blocked:boolean,x:number,z:number}>()
 const emit=defineEmits<{changed:[code:string]}>()
 const dialog=ref<HTMLDialogElement>(),q=ref(''),items=ref<Item[]>([]),page=ref(0),total=ref(0)
 const removing=ref(false),loading=ref(false),saving=ref(false),error=ref('')
@@ -26,6 +26,8 @@ type Place={id:string,parentId:string,kind:string,code:string,name:string}
 const transferring=ref(false),destination=ref(''),targets=ref<Place[]>([])
 const x=ref(0),z=ref(0)
 async function transfer(){
+  dropped.value=undefined
+  palette.value=false
   removing.value=false
   transferring.value=true
   destination.value=error.value=''
@@ -49,7 +51,26 @@ async function transfer(){
     if(!targets.value.length)error.value='ยังไม่มีพื้นที่อื่นในชั้นนี้'
   }catch{error.value='โหลดพื้นที่ไม่ได้'}
 }
+const palette=ref(false),dropped=ref<Item>()
+function togglePalette(){
+  palette.value=!palette.value
+  if(palette.value){q.value='';void search()}
+}
+function drop(code:string,px:number,pz:number){
+  if(!props.studio||!palette.value||props.disabled||!code)return
+  const item=items.value.find(a=>a.assetCode===code&&a.parentAssetId==null)
+  if(!item)return
+  dropped.value=item
+  removing.value=transferring.value=false
+  error.value=''
+  x.value=+px.toFixed(3)
+  z.value=+pz.toFixed(3)
+  dialog.value?.showModal()
+}
+defineExpose({drop})
 function open(remove:boolean){
+  palette.value=false
+  dropped.value=undefined
   transferring.value=false
   removing.value=remove
   error.value=q.value=''
@@ -95,6 +116,14 @@ async function change(item?:Item){
 <template>
 <div class="manage">
 <button class="primary" :disabled="disabled" @click="open(false)">＋ เพิ่มทรัพย์สินเข้าพื้นที่</button>
+<button v-if="studio" :disabled="disabled" :aria-pressed="palette" @click="togglePalette">ลากจากทะเบียน</button>
+<div v-if="studio&&palette" class="palette">
+<input type="search" placeholder="ค้นหาทรัพย์สินที่ยังไม่วาง" v-model="q" @input="search()">
+<div v-if="loading">กำลังค้นหา…</div>
+<div v-else-if="!items.length">{{error||'ไม่มีทรัพย์สินที่พร้อมวาง'}}</div>
+<button v-for="a in items" :key="a.assetId" :disabled="disabled||a.parentAssetId!=null" :draggable="!disabled&&a.parentAssetId==null" @dragstart="$event.dataTransfer?.setData('application/x-new-asset',a.assetCode)" @click="drop(a.assetCode,props.x,props.z)">{{a.assetCode}} · {{a.assetName}}</button>
+<div v-if="total>10"><button :disabled="!page||loading" @click="search(page-1)">ก่อนหน้า</button><button :disabled="(page+1)*10>=total||loading" @click="search(page+1)">ถัดไป</button></div>
+</div>
 <button v-if="id" :disabled="disabled||blocked" @click="transfer">ย้าย {{selected}} ไป{{floorMode?'ชั้นอื่น':'พื้นที่อื่น'}}</button>
 <button v-if="id" :disabled="disabled||blocked" @click="open(true)">นำ {{selected}} {{floorMode?'รวม '+group.length+' ชิ้น':''}} ออกจากพื้นที่</button>
 <div v-if="floorMode&&group.length>1">ย้ายหรือนำออกพร้อมกัน {{group.length}} ชิ้น</div>
@@ -102,7 +131,14 @@ async function change(item?:Item){
 <small v-else-if="id && blocked">ปลดล็อกและแยกความสัมพันธ์ก่อนนำออก</small>
 </div>
 <dialog ref="dialog" @cancel="saving && $event.preventDefault()">
-<form v-if="transferring" @submit.prevent="change()">
+<form v-if="dropped" @submit.prevent="change(dropped)">
+<h2>วาง {{dropped.assetCode}} · {{dropped.assetName}}</h2>
+<p>ตรวจสอบตำแหน่งก่อนเพิ่มลงชั้นนี้ โดยใช้ระดับความสูงเริ่มต้นจากทะเบียน</p>
+<label>X (ม.)<input type="number" required step=".001" v-model.number="x"></label>
+<label>Z (ม.)<input type="number" required step=".001" v-model.number="z"></label>
+<button class="primary" :disabled="saving">ยืนยันเพิ่มทรัพย์สิน</button>
+</form>
+<form v-else-if="transferring" @submit.prevent="change()">
 <h2>ย้าย {{selected}} {{floorMode?'ข้ามชั้น':'ภายในชั้นนี้'}}</h2>
 <select required v-model="destination"><option value="">เลือกปลายทาง</option>
 <option v-for="r in targets" :key="r.id" :value="r.id">{{r.code}} · {{r.name}}</option></select>
@@ -135,6 +171,8 @@ async function change(item?:Item){
 </dialog>
 </template>
 <style scoped>
+.palette{display:grid;gap:5px;max-height:28vh;overflow:auto}
+.palette button[draggable=true]{cursor:grab}
 .coords{display:flex;gap:10px}
 .manage{display:grid;grid-column:1/-1;gap:5px}
 dialog{width:min(540px,94%);overflow-wrap:anywhere}

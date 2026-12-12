@@ -1,3 +1,6 @@
+import {studioPointer} from './studioPointer'
+import {snapEdges,quantize,arrange} from './studioMath'
+import {floorStructure,type Appearance,type WallMode} from './floorStructure'
 import {spaceScene} from './spaceScene'
 import type {Space} from './spaceGeometry'
 import { blocked, part } from './collision'
@@ -6,8 +9,9 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js'
 import * as T from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 
+import {parseModel,release} from './glbPreview'
 import {roomObjects} from './roomObjects'
-export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>void,warn:(code:string)=>void,assets:{assetCode:string,modelId?:string|null}[],width=5.2,depth=4,withWalls=true,floorHeight?:number,spaces:Space[]=[]){
+export function office(host:HTMLElement,pick:(code:string,extend?:boolean)=>void,changed:()=>void,warn:(code:string)=>void,assets:{assetCode:string,modelId?:string|null}[],width=5.2,depth=4,withWalls=true,floorHeight?:number,spaces:Space[]=[],floorMode=false){
   const w=width/2,d=depth/2
   const fitScale=Math.max(1,width/5.2,depth/4)
   const renderer=new T.WebGLRenderer({antialias:true})
@@ -36,7 +40,11 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
   controls.maxDistance=19*fitScale
   camera.far=80*fitScale
   camera.updateProjectionMatrix()
-  const draw=()=>renderer.render(scene,activeCamera())
+  let studio=false,leftPanel=false,rightPanel=false
+  const draw=()=>{
+    if(studio)boundaries.fitLabels(activeCamera(),host.clientHeight)
+    renderer.render(scene,activeCamera())
+  }
   const sun=new T.DirectionalLight(0xfff3df,2.2)
   sun.position.set(3,7,4)
   sun.castShadow=true
@@ -52,6 +60,47 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
   }
   const objects=roomObjects(scene,assets,width,depth,draw)
   if(!withWalls)for(const obj of objects.shell.children)obj.visible=obj.position.y<=0
+  let structure:T.Group|undefined
+  let building:ReturnType<typeof floorStructure>|undefined
+  let wallsMode:WallMode='auto',columnsMode:Appearance='solid',protect=true
+  function structureOptions(walls:WallMode,columns:Appearance,enabled:boolean){
+    wallsMode=walls
+    columnsMode=columns
+    protect=enabled
+    refresh()
+  }
+  function showFloorModel(visible:boolean){
+    if(!structure)return
+    structure.visible=visible
+    objects.shell.visible=!visible
+    draw()
+  }
+  async function loadFloorModel(id:string,scale:number,signal:AbortSignal){
+    const response=await fetch('/api/catalog/models/'+encodeURIComponent(id)+'/glb',{signal})
+    if(!response.ok||!Number.isFinite(scale)||scale<=0)throw Error('Invalid floor model')
+    const root=await parseModel(await response.arrayBuffer())
+    if(signal.aborted){release(root);return}
+    const wrapper=new T.Group()
+    wrapper.add(root)
+    wrapper.scale.setScalar(scale)
+    wrapper.updateMatrixWorld(true)
+    // The slab defines the plan origin. Stairs may extend beyond its bounds.
+    let slab:T.Object3D|undefined
+    root.traverse(o=>{if(!slab&&/^floor_slab/i.test(o.name))slab=o})
+    const bounds=new T.Box3().setFromObject(slab??wrapper,true)
+    if(bounds.isEmpty()||!Number.isFinite(bounds.min.length()+bounds.max.length())){
+      release(root)
+      throw Error('Invalid floor geometry')
+    }
+    bounds.getCenter(wrapper.position).negate()
+    wrapper.position.y=-(slab?bounds.max.y:bounds.min.y)
+    structure=wrapper
+    building=floorStructure(wrapper)
+    scene.add(wrapper)
+    showFloorModel(true)
+    refresh()
+    return building.obstacles.length
+  }
   const {groups,codes,model,geometry,wall,side}=objects
   const gizmo=new TransformControls(camera,canvas)
   gizmo.setSize(.8)
@@ -104,11 +153,11 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
     return boxes
   }
   let fixed:{code:string,boxes:ReturnType<typeof parts>}[]=[]
-  function obstacle(g:T.Object3D,verify=false){
+  function obstacle(g:T.Object3D,verify=false,endpoint=false){
     const target=g.position.clone(), rotation=g.quaternion.clone()
     const translating=rotation.angleTo(orientation)<1e-7
     const back=previous.clone().sub(target).toArray()
-    const others=fixed
+    const others=protect&&building?fixed.concat(building.obstacles):fixed
     // Permit separation of pre-existing overlaps, e.g. the switch mounted in the rack.
     g.position.copy(previous)
     g.quaternion.copy(orientation)
@@ -120,8 +169,8 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
       const moving=parts(g)
       for(const other of others){
         if(moving.some((a,i)=>other.boxes.some(b=>{
-          if(!blocked(a,b,translating?back:undefined))return false
-          if(!blocked(initial[i],b))return true
+          if(!blocked(a,b,translating&&!endpoint?back:undefined))return false
+          if(endpoint||!blocked(initial[i],b))return true
           return verify && step===steps && blocked(a,b)
         })))return other.code
       }
@@ -150,7 +199,14 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
     changed()
     return !hit
   }
-  function updatePose(axes=''){
+  let magnet=false,angleStep=1,onSurface=false
+  function snapSettings(enabled:boolean,degrees:number,surface:boolean){
+    onSurface=surface
+    magnet=enabled
+    angleStep=degrees
+    gizmo.setRotationSnap(degrees?T.MathUtils.degToRad(degrees):null)
+  }
+  function updatePose(axes='',endpoint=false){
     const g=gizmo.object
     if(!g)return
     if(gizmo.getMode()==='rotate')g.position.copy(pivot)
@@ -170,9 +226,17 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
       delta[axis]=gridCoordinate(value,quantize?spacing:0,
         value+lo-bounds.min[axis],value+hi-bounds.max[axis])-value
     }
+    if(magnet&&axes&&gizmo.getMode()==='translate'){
+      const blocks=fixed.flatMap(o=>o.boxes).concat(building?.obstacles.flatMap(o=>o.boxes)??[])
+      const offset=snapEdges(bounds.min.toArray(),bounds.max.toArray(),blocks,axes)
+      for(const i of [0,2]){
+        const axis=i===0?'x':'z',limit=i===0?w:d
+        if(offset[i]&&bounds.min[axis]+offset[i]>=-limit&&bounds.max[axis]+offset[i]<=limit)delta[axis]=offset[i]
+      }
+    }
     const exact=g.rotation.clone()
     if(!horizontal)g.position.add(delta)
-    const hit=horizontal && delta.length()>0.0001 ? 'ROOM' : obstacle(g)
+    const hit=horizontal && delta.length()>0.0001 ? 'ROOM' : obstacle(g,false,endpoint)
     // Quaternion interpolation can re-express a pitch over 90° as a different roll.
     g.rotation.copy(hit?accepted:exact)
     if(hit)g.position.copy(previous)
@@ -210,6 +274,21 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
     g.position.set(p.x,p.y+g.userData.offset,p.z)
     if(render)draw()
   }
+  function structureHit(code:string,pose:Parameters<typeof place>[1]){
+    if(!protect||!building)return ''
+    const g=byCode.get(code)
+    if(!g)return ''
+    const origin=g.position.clone(),angles=g.rotation.clone()
+    try{
+      place(code,pose,false)
+      const moving=parts(g)
+      return building.obstacles.find(o=>o.boxes.some(b=>moving.some(a=>blocked(a,b))))?.code??''
+    }finally{
+      g.position.copy(origin)
+      g.rotation.copy(angles)
+      g.updateWorldMatrix(true,true)
+    }
+  }
   let free=false, pointer=-1
   function mode(direct:boolean){
     free=direct
@@ -244,9 +323,19 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
     select(code)
   }
   function snap(){
-    if(gizmo.object && gizmo.getMode()==='rotate')rotate(position(gizmo.object.userData.code))
+    if(gizmo.object && gizmo.getMode()==='rotate'){
+      const a=position(gizmo.object.userData.code)
+      if(studio&&free){
+        a.rotationY=quantize(a.rotationY,angleStep)
+        if(!horizontal){a.rotationX=quantize(a.rotationX,angleStep);a.rotationZ=quantize(a.rotationZ,angleStep)}
+      }
+      rotate(a)
+    }
   }
-  gizmo.addEventListener('mouseUp',snap)
+  gizmo.addEventListener('mouseUp',()=>{
+    if(studio&&onSurface&&gizmo.getMode()==='translate'&&gizmo.axis!=='Y')land(true)
+    else snap()
+  })
   const outline=new T.Box3Helper(new T.Box3(),0x005dff)
   outline.visible=false
   scene.add(outline)
@@ -257,6 +346,13 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
     draw()
   }
   function refresh(){
+    building?.update(activeCamera(),controls.target,wallsMode,columnsMode,top)
+    marker.visible=floorMode&&!top&&(pivotLocked||orbit.target.x!==0||orbit.target.z!==0)
+    if(marker.visible){
+      marker.position.copy(orbit.target)
+      marker.quaternion.copy(camera.quaternion)
+      marker.scale.setScalar(orbit.getDistance() * .5)
+    }
     wall.visible=withWalls&&camera.position.z>-.98*d
     side.visible=withWalls&&camera.position.x>-.985*w
     draw()
@@ -273,12 +369,59 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
     gizmo.showY=!top
     reset()
   }
+  const marker=new T.Mesh(new T.RingGeometry(.012,.017,40),
+    new T.MeshBasicMaterial({color:0x108aff,depthTest:false,depthWrite:false,transparent:true}))
+  marker.renderOrder=1000
+  marker.visible=false
+  if(floorMode)scene.add(marker)
+  let flight=0, pivotLocked=false
+  function stopFlight(){cancelAnimationFrame(flight)}
+  function lockPivot(value:boolean){
+    if(value)stopFlight()
+    pivotLocked=value
+    marker.material.color.setHex(value ? 0xff8800 : 0x108aff)
+    orbit.enablePan=!pivotLocked
+    orbit.zoomToCursor=floorMode&&!pivotLocked
+    refresh()
+  }
+  orbit.zoomToCursor=floorMode
+  orbit.addEventListener('start',stopFlight)
+  function centerOn(point:T.Vector3,distance=orbit.getDistance()){
+    stopFlight()
+    const start=orbit.target.clone(),offset=camera.position.clone().sub(start)
+    const end=offset.clone().setLength(distance)
+    const begin=performance.now()
+    const duration=window.matchMedia('(prefers-reduced-motion: reduce)').matches?0:300
+    function frame(now:number){
+      const t=duration?Math.min(1,Math.max(0,(now-begin)/duration)):1
+      const f=t*t*(3-2*t)
+      orbit.target.lerpVectors(start,point,f)
+      camera.position.lerpVectors(offset,end,f).add(orbit.target)
+      orbit.update()
+      if(t<1)flight=requestAnimationFrame(frame)
+    }
+    frame(begin)
+  }
+  canvas.ondblclick=e=>{
+    if(!floorMode||top||pivotLocked||free||gizmo.dragging||e.button!==0)return
+    const rect=canvas.getBoundingClientRect()
+    ray.setFromCamera(new T.Vector2(2*(e.clientX-rect.left)/rect.width-1,
+      1-2*(e.clientY-rect.top)/rect.height),camera)
+    const code=ray.intersectObjects(groups.filter(g=>g.visible&&g.parent),true)[0]?.object.userData.code
+    if(code){focus(code);return}
+    const point=ray.ray.intersectPlane(new T.Plane(new T.Vector3(0,1,0),0),new T.Vector3())
+    if(point&&Math.abs(point.x)<=w&&Math.abs(point.z)<=d)centerOn(point)
+  }
   function focus(code:string){
     const group=byCode.get(code)!
     if(!group)return
     const bounds=new T.Box3().setFromObject(group)
     const center=bounds.getCenter(new T.Vector3())
     const radius=Math.max(1,bounds.getSize(new T.Vector3()).length())
+    if(floorMode&&!top){
+      if(!pivotLocked)centerOn(center,radius*2.7)
+      return
+    }
     controls.target.copy(center)
     if(top){
       plan.position.copy(center).add(new T.Vector3(0,20*fitScale,0))
@@ -289,6 +432,7 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
     refresh()
   }
   function reset(){
+    stopFlight()
     if(top){
       pan.target.set(0,0,0)
       plan.position.set(0,20*fitScale,0)
@@ -312,7 +456,14 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
       const scale=fit(aspect)/fit(camera.aspect)
       camera.position.sub(controls.target).multiplyScalar(scale).add(controls.target)
     }
-    const half=Math.max(w/aspect,d)*1.1
+    const width=host.clientWidth,height=host.clientHeight
+    const left=leftPanel&&width>=900?320:0,right=rightPanel&&width>=900?312:0
+    const usableWidth=width-left-right,usableHeight=studio?Math.max(100,height-144):height
+    const half=Math.max(w*height/usableWidth,d*height/usableHeight)*1.1
+    if(studio){
+      camera.setViewOffset(width,height,(right-left)/2,0,width,height)
+      plan.setViewOffset(width,height,(right-left)/2,0,width,height)
+    }
     plan.top=half
     plan.bottom=-half
     plan.right=half*aspect
@@ -377,11 +528,11 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
     if(e.pointerId===pointer){pointer=-1;snap()}
   }
   canvas.onpointerup=e=>{
-    if(gizmo.object)return
+    if(gizmo.object||e.button!==0)return
     if(Math.hypot(e.clientX-x,e.clientY-y)>5)return
     const r=canvas.getBoundingClientRect()
     ray.setFromCamera(new T.Vector2((e.clientX-r.left)*2/r.width-1,1-(e.clientY-r.top)*2/r.height),activeCamera())
-    pick(ray.intersectObjects(groups,true)[0]?.object.userData.code??'')
+    pick(ray.intersectObjects(groups.filter(g=>g.visible&&g.parent),true)[0]?.object.userData.code??'',studio&&(e.shiftKey||e.metaKey||e.ctrlKey))
   }
   function translate(axis:'x'|'y'|'z',value:number){
     if(!gizmo.object||gizmo.getMode()!=='translate'||!Number.isFinite(value))return
@@ -390,6 +541,10 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
   }
   function freeSlot(){
     const occupied=groups.map(g=>new T.Box3().setFromObject(g).expandByScalar(.21))
+    if(protect&&building)for(const {boxes} of building.obstacles){
+      for(const box of boxes)occupied.push(new T.Box3().setFromCenterAndSize(
+        new T.Vector3().fromArray(box.center),new T.Vector3().fromArray(box.extent).multiplyScalar(2)).expandByScalar(.21))
+    }
     for(let ring=0;ring<=20;ring++){
       for(let i=-ring;i<=ring;i++)for(let j=-ring;j<=ring;j++){
         if(Math.max(Math.abs(i),Math.abs(j))!==ring)continue
@@ -406,7 +561,84 @@ export function office(host:HTMLElement,pick:(code:string)=>void,changed:()=>voi
     camera.lookAt(0,0,0)
     draw()
   }
-  return {sampleFrame,showSpaces,translate,topView,focus,freeSlot,model,verifyPose,configureGrid,alignGrid,mode,select,reset,rotate,edit,position,place,dispose(){
+  function panels(left:boolean,right:boolean){
+    studio=true
+    leftPanel=left
+    rightPanel=right
+    resize()
+  }
+  function assetVisibility(visible:boolean){
+    groups.forEach(g=>g.visible=visible)
+    if(!visible)outline.visible=false
+    draw()
+  }
+  function appearance(dark:boolean,shadows:boolean,regions:boolean){
+    boundaries.regions(regions)
+    scene.background=new T.Color(dark?0x151f2e:0xe8eff7)
+    renderer.shadowMap.enabled=sun.castShadow=shadows
+    draw()
+  }
+  let pointerTools:ReturnType<typeof studioPointer>|undefined
+  const highlights:T.Box3Helper[]=[]
+  function selection(items:string[]){
+    for(const helper of highlights){helper.removeFromParent();helper.dispose()}
+    highlights.length=0
+    for(const code of items){
+      const group=byCode.get(code)
+      if(!group)continue
+      const helper=new T.Box3Helper(new T.Box3().setFromObject(group).expandByScalar(.02),0xff8200)
+      highlights.push(helper)
+      scene.add(helper)
+    }
+    draw()
+  }
+  function pointers(allowed:()=>boolean,selectMany:(codes:string[])=>void,report:(text:string)=>void){
+    pointerTools=studioPointer(canvas,scene,activeCamera,groups,draw,allowed,selectMany,report)
+    return pointerTools
+  }
+  function land(surface:boolean,point?:T.Vector3){
+    const group=gizmo.object
+    if(!group||gizmo.getMode()!=='translate')return
+    if(point){group.position.x=point.x;group.position.z=point.z}
+    const bounds=new T.Box3().setFromObject(group)
+    if(surface||!point){
+      let height=0
+      if(surface){
+        const probe=new T.Raycaster(new T.Vector3(group.position.x,(floorHeight??3)+1,group.position.z),new T.Vector3(0,-1,0))
+        const hit=probe.intersectObjects(groups.filter(g=>g!==group&&g.parent===scene&&g.visible),true)[0]
+        if(hit)height=hit.point.y
+      }
+      group.position.y+=height-bounds.min.y
+    }
+    updatePose(point&&!surface?'XZ':'',true)
+  }
+  function align(items:string[],axis:'x'|'z',spread:boolean){
+    const batch=items.map(c=>byCode.get(c)!)
+    const values=arrange(batch.map(g=>g.position[axis]),spread)
+    const prev=batch.map(g=>g.position.clone())
+    batch.forEach((g,i)=>g.position[axis]=values[i])
+    const all=groups.filter(g=>g.parent===scene).map(g=>({g,boxes:parts(g)}))
+    for(const group of batch){
+      const moving=parts(group)
+      const hit=all.find(o=>o.g!==group&&moving.some(a=>o.boxes.some(b=>blocked(a,b))))
+      const wall=protect&&building?.obstacles.some(o=>moving.some(a=>o.boxes.some(b=>blocked(a,b))))
+      if(hit||wall||!inside(group)){
+        batch.forEach((g,i)=>g.position.copy(prev[i]))
+        draw()
+        return false
+      }
+    }
+    draw()
+    return true
+  }
+  return {align,selection,pointers,snapSettings,land,appearance,panels,assetVisibility,structureHit,structureOptions,lockPivot,loadFloorModel,showFloorModel,sampleFrame,showSpaces,translate,topView,focus,freeSlot,model,verifyPose,configureGrid,alignGrid,mode,select,reset,rotate,edit,position,place,dispose(){
+    pointerTools?.dispose()
+    for(const h of highlights)h.dispose()
+    building?.dispose()
+    if(structure)release(structure)
+    stopFlight()
+    marker.geometry.dispose()
+    marker.material.dispose()
     boundaries.dispose()
     objects.dispose()
     grid.geometry.dispose()

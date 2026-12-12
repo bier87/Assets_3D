@@ -1,7 +1,7 @@
 import type {Space} from './floorLayout'
 export type LocatedAsset={
   assetId:number,assetCode:string,assetName:string,locked:boolean,
-  floor:Space,room:Space
+  floor:Space,room:Space,category?:string,area?:string
 }
 export function searchAssets(items:LocatedAsset[],query:string){
   const q=query.trim().normalize().toLowerCase()

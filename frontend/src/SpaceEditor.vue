@@ -173,7 +173,7 @@ async function commit(action:'save'|'delete'|'lock'){
 }
 </script>
 <template>
-<button class="primary" :disabled="disabled" @click="open"><Pencil/>วาดห้อง / Zone</button>
+<button class="primary" :disabled="disabled" @click="open"><Pencil/>จัดผังพื้นที่</button>
 <dialog ref="modal" aria-label="จัดผังพื้นที่" @cancel.prevent="close" @close="dirty&&emit('closed')" @keydown.stop>
 <div class="head"><div><strong>จัดผังพื้นที่</strong> · {{label}}</div>
 <button :disabled="saving" @click="close"><X/>กลับแปลน 3D</button></div>
@@ -185,7 +185,7 @@ async function commit(action:'save'|'delete'|'lock'){
 <button :disabled="saving" :aria-pressed="tool==='zone'" @click="mode('zone')"><Layers/>วาด Zone</button>
 <label>สแนป <select v-model.number="step"><option :value="0">อิสระ</option><option v-for="cm in [5,10,25,50,100]" :key="cm" :value="cm/100">{{cm}} ซม.</option></select></label>
 </div>
-<svg ref="svg" :viewBox="viewBox" :class="{drawing:tool!=='pick'}" @pointerdown="start" @pointermove="move"
+<svg class="plan-canvas" ref="svg" :viewBox="viewBox" :class="{drawing:tool!=='pick'}" @pointerdown="start" @pointermove="move"
  @pointerup="end" @pointercancel="end" @lostpointercapture="end">
 <defs><pattern id="floor-dots" :x="-grid/2" :y="-grid/2" patternUnits="userSpaceOnUse" :width="grid" :height="grid">
 <circle :cx="grid/2" :cy="grid/2" :r="unit*.048" fill="#b6c7dc"/></pattern></defs>
@@ -255,10 +255,11 @@ dialog{width:min(1440px,97vw);max-width:97vw;padding:0;max-height:95dvh;overflow
 .layout{display:grid;grid-template-columns:minmax(0,1fr) 310px}
 .board{background:#f1f6fc;display:flex;flex-direction:column;min-width:0}
 .board .tools,.hint{padding:12px 16px;color:#485f7a;font-size:14px}
+.board .tools button svg{width:18px;height:18px;flex:none}
 .board .tools label{margin-left:auto}
 .tools button[aria-pressed=true]{background:#085ecf;color:white}
-.board svg{width:100%;height:54vh;min-height:320px;flex:1 0 auto;touch-action:none;user-select:none}
-.board svg text{pointer-events:none}
+.board .plan-canvas{width:100%;height:54vh;min-height:320px;flex:1 0 auto;touch-action:none;user-select:none}
+.board .plan-canvas text{pointer-events:none}
 polygon{cursor:move}
 [data-corner]{cursor:nwse-resize}
 svg.drawing,svg.drawing *{cursor:crosshair}
@@ -272,5 +273,5 @@ input[type=color]{height:40px;padding:3px}
 .info{background:#eef5ff;border-radius:8px;padding:10px}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .pair button{background:#edf4ff;color:#085ecf}
-@media(max-width:800px){.layout{grid-template-columns:1fr}.board svg{height:37vh;min-height:230px}.side{max-height:none}.head{padding:8px}}
+@media(max-width:800px){.layout{grid-template-columns:1fr}.board .plan-canvas{height:37vh;min-height:230px}.side{max-height:none}.head{padding:8px}}
 </style>

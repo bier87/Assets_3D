@@ -23,6 +23,7 @@ async function submit(){
   }catch(e){error.value=e instanceof Error?e.message:'บันทึกขนาดไม่ได้'}
   finally{saving.value=false}
 }
+defineExpose({saving,editing})
 </script>
 <template>
 <button v-if="current&&!editing" :disabled="disabled" @click="edit">{{current.width}} × {{current.depth}} ม. · แก้ขนาด</button>

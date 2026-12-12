@@ -1,3 +1,4 @@
+import {floorPath,unpack,type Located,type Size} from './floorAssets'
 import {enclosed} from './roomPlan'
 import {normalDistance} from './assetCamera'
 import * as T from 'three'
@@ -10,10 +11,10 @@ import {layout,type Space} from './floorLayout'
 import type {LocatedAsset} from './assetSearch'
 type Asset=Omit<LocatedAsset,'floor'|'room'> & {modelId?:string|null,positionX:number|null,positionY:number,positionZ:number,
   rotationX:number,rotationY:number,rotationZ:number}
-type Entry={id:string,scale:number,fileName?:string}
+type Entry={categoryId?:string,id:string,scale:number,fileName?:string}
 const rad=T.MathUtils.degToRad
 
-export function floorScene(host:HTMLElement,select:(id:string)=>void){
+export function floorScene(host:HTMLElement,select:(id:string)=>void,floorMode=false,explore=false){
   const renderer=new T.WebGLRenderer({antialias:true})
   renderer.setPixelRatio(Math.min(devicePixelRatio,2))
   const canvas=renderer.domElement
@@ -29,6 +30,7 @@ export function floorScene(host:HTMLElement,select:(id:string)=>void){
   const outline=new T.Box3Helper(new T.Box3(),0x0765dc)
   outline.visible=false
   scene.add(outline)
+  const spaces:{floor:string,id:string,name:string,points:{x:number,z:number}[]}[]=[]
   const inventory:LocatedAsset[]=[]
   const targets=new Map<string,T.Group>()
   let flight=0
@@ -37,13 +39,13 @@ export function floorScene(host:HTMLElement,select:(id:string)=>void){
   const rooms=new Map<string,T.Group>()
   const levels=new Map<string,T.Group>()
   let exterior:T.Object3D|undefined
-  let showExterior=false
+  let showExterior=false, exteriorOnly=false
   const hidden=new Set<string>()
   const bounds=new Map<T.Group,T.Box3>()
   const originals=new Map<T.Material,{opacity:number,transparent:boolean,depthWrite:boolean}>()
   let gap=0,targetGap=0,frame=0
   function opacity(id:string,percent:number){
-    levels.get('floor:'+id)?.traverse(o=>{
+    (id==='exterior'?exterior:levels.get('floor:'+id))?.traverse(o=>{
       if(!(o instanceof T.Mesh || o instanceof T.Line || o instanceof T.Points))return
       for(const m of Array.isArray(o.material)?o.material:[o.material]){
         if(!originals.has(m))originals.set(m,{opacity:m.opacity,transparent:m.transparent,depthWrite:m.depthWrite})
@@ -60,7 +62,7 @@ export function floorScene(host:HTMLElement,select:(id:string)=>void){
     hidden.clear()
     for(const id of ids)hidden.add('floor:'+id)
   }
-  function separate(value:number){
+  function separate(value:number,instant=false){
     cancelAnimationFrame(frame)
     const start=gap,begin=performance.now()
     targetGap=value
@@ -69,7 +71,7 @@ export function floorScene(host:HTMLElement,select:(id:string)=>void){
     const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches
     function tick(now:number){
       if(signal.aborted)return
-      const t=reduced||start===value?1:(now-begin)/420
+      const t=instant||reduced||start===value?1:(now-begin)/420
       gap=t>=1?value:easeGap(start,value,t)
       let index=0
       for(const node of levels.values()){
@@ -84,13 +86,33 @@ export function floorScene(host:HTMLElement,select:(id:string)=>void){
   const shells:T.Object3D[]=[]
   const models:T.Group[]=[]
   const abort=new AbortController(),signal=abort.signal
-  const draw=()=>{if(!signal.aborted)renderer.render(scene,camera)}
+  let locked=false
+  const marker=new T.Mesh(new T.RingGeometry(.012,.017,40),
+    new T.MeshBasicMaterial({color:0x108aff,depthTest:false,depthWrite:false,transparent:true}))
+  marker.renderOrder=1000
+  if(floorMode&&!explore)scene.add(marker)
+  controls.zoomToCursor=floorMode
+  function draw(){
+    if(signal.aborted)return
+    marker.position.copy(controls.target)
+    marker.quaternion.copy(camera.quaternion)
+    marker.scale.setScalar(controls.getDistance()*.5)
+    renderer.render(scene,camera)
+  }
+  function lockPivot(value:boolean){
+    stopFlight()
+    locked=value
+    controls.enablePan=!value
+    controls.zoomToCursor=floorMode&&!value
+    marker.material.color.setHex(value?0xff8800:0x108aff)
+    draw()
+  }
   controls.addEventListener('change',draw)
   let top=false,focus=''
   function fit(id='',fromTop=false,animate=false){
     stopFlight()
     const asset=targets.get(id)
-    if(asset && gap!==targetGap){
+    if((asset||explore&&animate) && gap!==targetGap){
       cancelAnimationFrame(frame)
       gap=targetGap
       let i=0
@@ -102,7 +124,7 @@ export function floorScene(host:HTMLElement,select:(id:string)=>void){
     const only=group?.userData.levelId
     const box=new T.Box3()
     for(const [key,node] of levels){
-      node.visible=only?key===only:!hidden.has(key)
+      node.visible=exteriorOnly?false:only?key===only:!hidden.has(key)
       if(!node.visible||group)continue
       const base=bounds.get(node)
       if(base)box.union(base.clone().translate(new T.Vector3(0,node.position.y-node.userData.baseY,0)))
@@ -158,19 +180,57 @@ export function floorScene(host:HTMLElement,select:(id:string)=>void){
     }
     tick(begin)
   }
+  // Render across the full window, centering the subject in the unobstructed area.
+  function frameViewport(){
+    if(!host.clientWidth||!host.clientHeight)return
+    const width=host.clientWidth,height=host.clientHeight
+    const inset=parseFloat(getComputedStyle(host).getPropertyValue('--panel-inset'))||0
+    camera.setViewOffset(width,height,-inset/2,0,width,height)
+    draw()
+  }
   const resize=new ResizeObserver(()=>{
     if(!host.clientWidth||!host.clientHeight)return
     renderer.setSize(host.clientWidth,host.clientHeight)
     camera.aspect=host.clientWidth/host.clientHeight
-    fit(focus,top)
+    if(explore)frameViewport()
+    if(explore&&controls.getDistance()>0){
+      camera.updateProjectionMatrix()
+      draw()
+    }else fit(focus,top)
   })
   resize.observe(host)
+  if(floorMode||explore)canvas.ondblclick=e=>{
+    if(locked||e.button!==0)return
+    const rect=canvas.getBoundingClientRect(),ray=new T.Raycaster()
+    ray.setFromCamera(new T.Vector2(2*(e.clientX-rect.left)/rect.width-1,1-2*(e.clientY-rect.top)/rect.height),camera)
+    const meshes:T.Object3D[]=[]
+    content.traverseVisible(o=>{if(o instanceof T.Mesh)meshes.push(o)})
+    const hit=ray.intersectObjects(meshes,false)[0]
+    if(!hit)return
+    stopFlight()
+    camera.position.sub(controls.target).add(hit.point)
+    controls.target.copy(hit.point)
+    controls.update()
+  }
   let start=[0,0]
   canvas.onpointerdown=e=>{start=[e.clientX,e.clientY]}
   canvas.onpointerup=e=>{
-    if(Math.hypot(e.clientX-start[0],e.clientY-start[1])>5)return
+    if((floorMode&&!explore)||e.button!==0||Math.hypot(e.clientX-start[0],e.clientY-start[1])>5)return
     const r=canvas.getBoundingClientRect(),ray=new T.Raycaster()
     ray.setFromCamera(new T.Vector2(2*(e.clientX-r.left)/r.width-1,1-2*(e.clientY-r.top)/r.height),camera)
+    if(explore){
+      const meshes:T.Mesh[]=[]
+      content.traverseVisible(o=>{if(o instanceof T.Mesh)meshes.push(o)})
+      for(const hit of ray.intersectObjects(meshes,false)){
+        for(let o:T.Object3D|null=hit.object;o;o=o.parent){
+          if(o.userData.explorerAsset){select(o.userData.explorerAsset);return}
+        }
+        const mesh=hit.object as T.Mesh
+        const m=Array.isArray(mesh.material)?mesh.material[hit.face?.materialIndex??0]:mesh.material
+        if(!m?.transparent||m.opacity>.5)break
+      }
+      return
+    }
     for(const hit of ray.intersectObjects([...rooms.values()],true)){
       let o:T.Object3D|null=hit.object
       while(o && !o.userData.roomId && o.visible)o=o.parent
@@ -193,11 +253,14 @@ export function floorScene(host:HTMLElement,select:(id:string)=>void){
         const wrapper=new T.Group()
         wrapper.add(root)
         wrapper.scale.setScalar(entry.scale??1)
-        const box=new T.Box3().setFromObject(wrapper,true)
+        wrapper.updateMatrixWorld(true)
+        let slab:T.Object3D|undefined
+        if(floorMode&&parent!==content)root.traverse(o=>{if(!slab&&/^floor_slab/i.test(o.name))slab=o})
+        const box=new T.Box3().setFromObject(slab??wrapper,true)
         if(box.isEmpty()||!Number.isFinite(box.max.length())){release(root);throw Error()}
         // Center horizontally and align the bottom to the local floor plane.
         box.getCenter(wrapper.position).negate()
-        wrapper.position.y=-box.min.y
+        wrapper.position.y=-(slab?box.max.y:box.min.y)
         parent.add(wrapper)
         models.push(root)
         shells.push(wrapper)
@@ -224,6 +287,69 @@ export function floorScene(host:HTMLElement,select:(id:string)=>void){
       node.userData.baseY=node.position.y
       const hasFloor=await shell(floor,node)
       if(signal.aborted)return
+      async function populate(objects:ReturnType<typeof roomObjects>,assets:Asset[],room:Space){
+        for(const a of assets){
+          if(signal.aborted)return
+          const g=objects.groups[objects.codes.indexOf(a.assetCode)]
+          inventory.push({assetId:a.assetId,assetCode:a.assetCode,assetName:a.assetName,locked:a.locked,floor,room})
+          if(explore){
+            g.userData.explorerAsset='asset:'+a.assetId
+            const category=a.modelId?entries.get(a.modelId)?.categoryId:null
+            const item=inventory[inventory.length-1]
+            item.category=catalog?.categories?.find((c:{id:string})=>c.id===category)?.name??'ไม่ระบุหมวด'
+            item.area=spaces.find(s=>s.id===(a as Asset & {spaceId?:string}).spaceId)?.name
+          }
+          targets.set('asset:'+a.assetId,g)
+          g.userData.levelId=key
+          if(a.positionX!=null){
+            g.position.set(a.positionX,a.positionY+g.userData.offset,a.positionZ)
+            g.rotation.set(rad(a.rotationX),rad(a.rotationY),rad(a.rotationZ),'YXZ')
+          }
+          if(a.modelId){
+            const entry=entries.get(a.modelId)
+            try{
+              if(!entry)throw Error()
+              await objects.model(a.assetCode,entry.id,entry.scale??1,signal)
+            }catch{if(!signal.aborted)warn('ใช้รูปทรงสำรอง · '+a.assetCode)}
+          }
+        }
+      }
+      if(floorMode){
+        const path=floorPath(floor.id)
+        if(!hasFloor){
+          let size:Size={width:5.2,depth:4}
+          try{
+            const response=await fetch(path+'/size',{signal})
+            const saved:Size=await response.json()
+            if(!response.ok||!(saved.width>0&&saved.depth>0))throw Error()
+            size=saved
+          }catch{if(!signal.aborted)warn(floor.code+' · ใช้พื้นตัวอย่าง 5.2 × 4 ม.')}
+          if(signal.aborted)return
+          const slab=new T.Mesh(new T.BoxGeometry(size.width,.12,size.depth),new T.MeshStandardMaterial({color:0xb1c7dc}))
+          slab.position.y=-.06
+          node.add(slab)
+          shells.push(slab)
+        }
+        try{
+          if(explore){
+            try{
+              const res=await fetch(path+'/spaces',{signal})
+              if(!res.ok)throw Error()
+              for(const area of await res.json())spaces.push({...area,floor:key})
+            }catch{if(!signal.aborted)warn('โหลดพื้นที่ไม่ได้ · '+floor.code)}
+          }
+          const response=await fetch(path+'/assets',{signal})
+          if(!response.ok)throw Error()
+          const rows:Located[]=await response.json()
+          if(signal.aborted)return
+          const assets=rows.map(unpack)
+          const objects=roomObjects(node,assets,5.2,4,draw)
+          node.remove(objects.shell)
+          sets.push(objects)
+          await populate(objects,assets,floor)
+        }catch{if(!signal.aborted)warn('โหลดทรัพย์สินไม่ได้ · '+floor.code)}
+        continue
+      }
       if(!hasFloor && !list.length && building){
         const slab=new T.Mesh(new T.BoxGeometry(5.2,.12,4),new T.MeshStandardMaterial({color:0xb1c7dc}))
         slab.position.y=-.06
@@ -247,6 +373,7 @@ export function floorScene(host:HTMLElement,select:(id:string)=>void){
         }catch{if(!signal.aborted)warn('โหลดทรัพย์สินไม่ได้ · '+room.code)}
         if(signal.aborted)return
         const objects=roomObjects(group,assets,p.width,p.depth,draw)
+        if(explore){objects.wall.name=objects.side.name="wall";objects.shell.children.forEach(o=>{if(o.position.y<=0)o.name="floor_slab"})}
         sets.push(objects)
         const custom=enclosed(room.spaceType)&&await shell(room,group)
         if(signal.aborted)return
@@ -259,24 +386,7 @@ export function floorScene(host:HTMLElement,select:(id:string)=>void){
             obj.scale.y=.7
           }else objects.shell.remove(obj)
         }
-        for(const a of assets){
-          if(signal.aborted)return
-          const g=objects.groups[objects.codes.indexOf(a.assetCode)]
-          inventory.push({assetId:a.assetId,assetCode:a.assetCode,assetName:a.assetName,locked:a.locked,floor,room})
-          targets.set('asset:'+a.assetId,g)
-          g.userData.levelId=key
-          if(a.positionX!=null){
-            g.position.set(a.positionX,a.positionY+g.userData.offset,a.positionZ)
-            g.rotation.set(rad(a.rotationX),rad(a.rotationY),rad(a.rotationZ),'YXZ')
-          }
-          if(a.modelId){
-            const entry=entries.get(a.modelId)
-            try{
-              if(!entry)throw Error()
-              await objects.model(a.assetCode,entry.id,entry.scale??1,signal)
-            }catch{if(!signal.aborted)warn('ใช้รูปทรงสำรอง · '+a.assetCode)}
-          }
-        }
+        await populate(objects,assets,room)
       }
     }
     if(!signal.aborted){
@@ -285,9 +395,13 @@ export function floorScene(host:HTMLElement,select:(id:string)=>void){
       fit()
     }
   }
-  return {inventory,load,fit,filter,separate,opacity,exterior(show:boolean){
+  return {viewer:explore?{scene,content,light,camera,controls,renderer,targets,rooms,levels,spaces,draw,stopFlight,frameViewport}:null,inventory,load,fit,filter,separate,opacity,lockPivot,
+    get hasExterior(){return !!exterior},
+    exterior(show:boolean,only=false,refit=true){
+    exteriorOnly=only&&!!exterior
+    if((floorMode||explore)&&exterior)opacity('exterior',only?100:20)
     showExterior=show
-    fit()
+    if(refit)fit()
   },visibility(structure:boolean,assets:boolean){
     shells.forEach(s=>s.visible=structure)
     sets.forEach(s=>s.groups.forEach(g=>g.visible=assets))
@@ -303,6 +417,8 @@ export function floorScene(host:HTMLElement,select:(id:string)=>void){
     levels.forEach(node=>node.children.forEach(child=>{
       if(child instanceof T.Mesh){child.geometry.dispose();child.material.dispose()}
     }))
+    marker.geometry.dispose()
+    marker.material.dispose()
     outline.dispose()
     renderer.dispose()
     canvas.remove()
