@@ -15,7 +15,17 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/api/locations")
 public class LocationController {
     private final JdbcTemplate db;
-    public LocationController(JdbcTemplate db) { this.db = db; }
+    private final boolean floorLayout;
+    public LocationController(JdbcTemplate db,
+            @org.springframework.beans.factory.annotation.Value("${assets.floor-layout:false}") boolean floorLayout) {
+        this.db = db;
+        this.floorLayout = floorLayout;
+    }
+
+    private void checkWritable(Level level) {
+        if (floorLayout && level==Level.room)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Use the space API");
+    }
 
     // Only these internal identifiers can be interpolated into SQL.
     public enum Level {
@@ -81,6 +91,7 @@ public class LocationController {
     @ResponseStatus(HttpStatus.CREATED)
     @Transactional
     public Map<String,String> create(@PathVariable Level kind, @Valid @RequestBody Input input) {
+        checkWritable(kind);
         String id = UUID.randomUUID().toString();
         String code = input.code().strip().toUpperCase(Locale.ROOT);
         if (code.length()>40) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
@@ -105,6 +116,7 @@ public class LocationController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @Transactional
     public void rename(@PathVariable Level kind, @PathVariable String id, @Valid @RequestBody Input input) {
+        checkWritable(kind);
         String code = input.code().strip().toUpperCase(Locale.ROOT);
         if (code.length()>40) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         if (db.update("UPDATE "+kind.table+" SET LOCATION_CODE=?, LOCATION_NAME=? WHERE "+kind.id+"=?",
@@ -120,6 +132,7 @@ public class LocationController {
     @Transactional
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void layout(@PathVariable String floorId, @Valid @RequestBody Plan plan) {
+        checkWritable(Level.room);
         for (Change change : plan.changes()) {
             Input space = change.space();
             if (!floorId.equals(space.parentId()) || space.roomPose()==null || space.spaceType()==null)
@@ -162,6 +175,7 @@ public class LocationController {
     @DeleteMapping("/{kind}/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void remove(@PathVariable Level kind, @PathVariable String id) {
+        checkWritable(kind);
         if ("default-office".equals(id)) throw new ResponseStatusException(HttpStatus.CONFLICT);
         if (db.update("DELETE FROM "+kind.table+" WHERE "+kind.id+"=?",id)==0)
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);

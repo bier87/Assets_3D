@@ -202,4 +202,5 @@
             <column name="PLAN_LOCKED" type="INT" defaultValueNumeric="0"><constraints nullable="false"/></column>
         </addColumn>
     </changeSet>
+    <include file="m2.xml" relativeToChangelogFile="true"/>
 </databaseChangeLog>

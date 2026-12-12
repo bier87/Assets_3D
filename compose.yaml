@@ -5,6 +5,7 @@ services:
     volumes:
       - ./storage/models:/data/models
     environment:
+      FLOOR_LAYOUT_ENABLED: ${FLOOR_LAYOUT_ENABLED:-false}
       SPRING_PROFILES_ACTIVE: ${APP_ENV:?APP_ENV required}
       SPRING_DATASOURCE_URL: ${DB_URL:?DB_URL required}
       SPRING_DATASOURCE_USERNAME: ${DB_USERNAME:?DB_USERNAME required}

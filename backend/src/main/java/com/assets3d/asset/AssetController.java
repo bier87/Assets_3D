@@ -17,7 +17,13 @@ import org.springframework.web.server.ResponseStatusException;
 public class AssetController {
     private final AssetRepository assets;
 
-    public AssetController(AssetRepository assets) {
+    private final boolean floorLayout;
+    private final org.springframework.jdbc.core.JdbcTemplate db;
+
+    public AssetController(AssetRepository assets, org.springframework.jdbc.core.JdbcTemplate db,
+                           @org.springframework.beans.factory.annotation.Value("${assets.floor-layout:false}") boolean floorLayout) {
+        this.db = db;
+        this.floorLayout = floorLayout;
         this.assets = assets;
     }
 
@@ -45,11 +51,20 @@ public class AssetController {
     @GetMapping("/available")
     public Results available(@RequestParam(defaultValue="") @Size(max=255) String q,
                              @RequestParam(defaultValue="0") @Min(0) @Max(10000000) int page) {
+        if (floorLayout) {
+            var result = assets.availableOnFloor(q.isBlank()?1:0,q.strip(),PageRequest.of(page,10));
+            return new Results(result.getContent(),result.getTotalElements(),page,10);
+        }
         var result = assets.available(q.isBlank()?1:0,q.strip(), PageRequest.of(page,10,Sort.by("assetId")));
         return new Results(result.getContent(),result.getTotalElements(),page,10);
     }
 
+    private void requireRoomLayout() {
+        if (floorLayout) throw new ResponseStatusException(HttpStatus.CONFLICT,"Use the floor placement API");
+    }
+
     private Asset independent(long id) {
+        requireRoomLayout();
         Asset a=forUpdate(id);
         if(a.isLocked()) throw new ResponseStatusException(HttpStatus.LOCKED);
         if(a.getParentAssetId()!=null || assets.existsByParentAssetId(id))
@@ -144,6 +159,11 @@ public class AssetController {
         return updateParent(id, null);
     }
 
+    private String placementFloor(long id) {
+        return db.queryForList("SELECT building_floor_id FROM asset_placement WHERE asset_id=?",String.class,id)
+                .stream().findFirst().orElse(null);
+    }
+
     private Asset updateParent(long id, Long parentId) {
         Asset child = forUpdate(id);
         if (child.isLocked()) throw new ResponseStatusException(HttpStatus.LOCKED);
@@ -155,7 +175,9 @@ public class AssetController {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "Circular parent link");
             }
             Asset ancestor=forUpdate(next);
-            if(!java.util.Objects.equals(child.getRoomId(),ancestor.getRoomId()))
+            if (floorLayout && !java.util.Objects.equals(placementFloor(id),placementFloor(next)))
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"Different floors");
+            if(!floorLayout && !java.util.Objects.equals(child.getRoomId(),ancestor.getRoomId()))
                 throw new ResponseStatusException(HttpStatus.CONFLICT,"Different rooms");
             next = ancestor.getParentAssetId();
         }
@@ -174,6 +196,7 @@ public class AssetController {
     @PutMapping("/{id}/position")
     @Transactional
     public Asset move(@PathVariable long id, @Valid @RequestBody Position position) {
+        requireRoomLayout();
         Asset asset = forUpdate(id);
         if (asset.isLocked()) {
             throw new ResponseStatusException(HttpStatus.LOCKED, "Position locked");
@@ -213,6 +236,8 @@ public class AssetController {
         if (assets.existsByParentAssetId(id)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Detach children before deleting");
         }
+        if (db.queryForObject("SELECT COUNT(*) FROM asset_movement WHERE asset_id=?",Long.class,id)>0)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Asset has movement history");
         assets.delete(asset);
     }
 

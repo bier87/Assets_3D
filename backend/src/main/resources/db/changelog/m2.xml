@@ -1,0 +1,101 @@
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <property name="m2AssetId" value="NUMBER(19)" dbms="oracle"/>
+    <property name="m2AssetId" value="BIGINT" dbms="postgresql"/>
+
+    <!-- Existing floors remain unsized until the actual dimensions are known. -->
+    <changeSet id="017-floor-size" author="assets3d">
+        <sql>
+            ALTER TABLE BUILDING_FLOOR ADD PLAN_WIDTH DECIMAL(12,3) CHECK (PLAN_WIDTH > 0);
+            ALTER TABLE BUILDING_FLOOR ADD PLAN_DEPTH DECIMAL(12,3) CHECK (PLAN_DEPTH > 0);
+        </sql>
+        <rollback>
+            <sql>
+                ALTER TABLE BUILDING_FLOOR DROP COLUMN PLAN_DEPTH;
+                ALTER TABLE BUILDING_FLOOR DROP COLUMN PLAN_WIDTH;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="018-floor-space" author="assets3d">
+        <sql>
+            CREATE TABLE FLOOR_SPACE (
+                SPACE_ID VARCHAR(36) PRIMARY KEY,
+                BUILDING_FLOOR_ID VARCHAR(36) NOT NULL REFERENCES BUILDING_FLOOR(BUILDING_FLOOR_ID),
+                LOCATION_CODE VARCHAR(40) NOT NULL,
+                LOCATION_NAME VARCHAR(150) NOT NULL,
+                SPACE_TYPE VARCHAR(30) NOT NULL,
+                SPACE_LAYER VARCHAR(10) DEFAULT 'PHYSICAL' NOT NULL
+                    CHECK (SPACE_LAYER IN ('PHYSICAL','LOGICAL')),
+                SHOW_WALL INTEGER DEFAULT 0 NOT NULL CHECK (SHOW_WALL IN (0,1)),
+                WALL_HEIGHT DECIMAL(12,3) CHECK (WALL_HEIGHT > 0),
+                COLOR_HEX VARCHAR(7),
+                PLAN_LOCKED INTEGER DEFAULT 0 NOT NULL CHECK (PLAN_LOCKED IN (0,1)),
+                MODEL_ID VARCHAR(36) REFERENCES MODEL_3D(ENTRY_ID),
+                ROW_VERSION INTEGER DEFAULT 0 NOT NULL,
+                CONSTRAINT UK_SPACE_FLOOR_CODE UNIQUE (BUILDING_FLOOR_ID, LOCATION_CODE)
+            );
+            CREATE INDEX IX_SPACE_MODEL ON FLOOR_SPACE(MODEL_ID);
+            CREATE TABLE SPACE_POINT (
+                SPACE_ID VARCHAR(36) NOT NULL REFERENCES FLOOR_SPACE(SPACE_ID) ON DELETE CASCADE,
+                POINT_ORDER INTEGER NOT NULL CHECK (POINT_ORDER >= 0),
+                POSITION_X DECIMAL(15,5) NOT NULL,
+                POSITION_Z DECIMAL(15,5) NOT NULL,
+                PRIMARY KEY (SPACE_ID, POINT_ORDER)
+            );
+        </sql>
+        <rollback>
+            <sql>
+                DROP TABLE SPACE_POINT;
+                DROP TABLE FLOOR_SPACE;
+            </sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="019-asset-placement" author="assets3d">
+        <sql>
+            CREATE TABLE ASSET_PLACEMENT (
+                ASSET_ID ${m2AssetId} PRIMARY KEY REFERENCES ASSET(ASSET_ID),
+                BUILDING_FLOOR_ID VARCHAR(36) NOT NULL REFERENCES BUILDING_FLOOR(BUILDING_FLOOR_ID),
+                POSITION_X DECIMAL(15,5) NOT NULL,
+                POSITION_Y DECIMAL(15,5) DEFAULT 0 NOT NULL,
+                POSITION_Z DECIMAL(15,5) NOT NULL,
+                ROTATION_X DECIMAL(12,5) DEFAULT 0 NOT NULL,
+                ROTATION_Y DECIMAL(12,5) DEFAULT 0 NOT NULL,
+                ROTATION_Z DECIMAL(12,5) DEFAULT 0 NOT NULL,
+                ROW_VERSION INTEGER DEFAULT 0 NOT NULL
+            );
+            CREATE INDEX IX_PLACEMENT_FLOOR ON ASSET_PLACEMENT(BUILDING_FLOOR_ID);
+        </sql>
+        <rollback><sql>DROP TABLE ASSET_PLACEMENT;</sql></rollback>
+    </changeSet>
+
+    <!-- Floor IDs are historical snapshots, independent of floor deletion. -->
+    <changeSet id="020-asset-movement" author="assets3d">
+        <sql>
+            CREATE TABLE ASSET_MOVEMENT (
+                MOVEMENT_ID VARCHAR(36) PRIMARY KEY,
+                ASSET_ID ${m2AssetId} NOT NULL REFERENCES ASSET(ASSET_ID),
+                MOVEMENT_TYPE VARCHAR(12) NOT NULL,
+                MOVED_AT TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                MOVED_BY VARCHAR(150) NOT NULL,
+                FROM_FLOOR_ID VARCHAR(36),
+                FROM_X DECIMAL(15,5), FROM_Y DECIMAL(15,5), FROM_Z DECIMAL(15,5),
+                FROM_ROTATION_X DECIMAL(12,5), FROM_ROTATION_Y DECIMAL(12,5), FROM_ROTATION_Z DECIMAL(12,5),
+                TO_FLOOR_ID VARCHAR(36),
+                TO_X DECIMAL(15,5), TO_Y DECIMAL(15,5), TO_Z DECIMAL(15,5),
+                TO_ROTATION_X DECIMAL(12,5), TO_ROTATION_Y DECIMAL(12,5), TO_ROTATION_Z DECIMAL(12,5),
+                CONSTRAINT CK_MOVEMENT_DIRECTION CHECK (
+                    (MOVEMENT_TYPE = 'PLACE' AND FROM_FLOOR_ID IS NULL AND TO_FLOOR_ID IS NOT NULL) OR
+                    (MOVEMENT_TYPE = 'MOVE' AND FROM_FLOOR_ID IS NOT NULL AND TO_FLOOR_ID IS NOT NULL) OR
+                    (MOVEMENT_TYPE = 'REMOVE' AND FROM_FLOOR_ID IS NOT NULL AND TO_FLOOR_ID IS NULL)
+                )
+            );
+            CREATE INDEX IX_MOVEMENT_ASSET_TIME ON ASSET_MOVEMENT(ASSET_ID, MOVED_AT);
+            CREATE INDEX IX_MOVEMENT_FROM ON ASSET_MOVEMENT(FROM_FLOOR_ID, MOVED_AT);
+            CREATE INDEX IX_MOVEMENT_TO ON ASSET_MOVEMENT(TO_FLOOR_ID, MOVED_AT);
+        </sql>
+        <rollback><sql>DROP TABLE ASSET_MOVEMENT;</sql></rollback>
+    </changeSet>
+</databaseChangeLog>

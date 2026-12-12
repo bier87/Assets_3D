@@ -17,6 +17,18 @@ interface AssetRepository extends JpaRepository<Asset, Long> {
         """)
     Page<Asset> available(@org.springframework.data.repository.query.Param("allRows") int allRows, @org.springframework.data.repository.query.Param("term") String term, Pageable page);
 
+    String UNPLACED = """
+        FROM asset a WHERE a.is_locked=0
+        AND NOT EXISTS (SELECT 1 FROM asset_placement p WHERE p.asset_id=a.asset_id)
+        AND (:allRows=1 OR lower(a.asset_code) LIKE concat(concat('%',lower(:term)),'%')
+        OR lower(a.asset_name) LIKE concat(concat('%',lower(:term)),'%'))
+        """;
+
+    @org.springframework.data.jpa.repository.Query(nativeQuery=true,
+        value="SELECT a.* " + UNPLACED + " ORDER BY a.asset_id",countQuery="SELECT count(*) " + UNPLACED)
+    Page<Asset> availableOnFloor(@org.springframework.data.repository.query.Param("allRows") int allRows,
+            @org.springframework.data.repository.query.Param("term") String term, Pageable pageable);
+
     boolean existsByParentAssetId(Long id);
 
     Page<Asset> findByAssetCodeContainingIgnoreCaseOrAssetNameContainingIgnoreCase(
