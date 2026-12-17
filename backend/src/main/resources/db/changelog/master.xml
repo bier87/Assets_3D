@@ -203,4 +203,14 @@
         </addColumn>
     </changeSet>
     <include file="m2.xml" relativeToChangelogFile="true"/>
+    <changeSet id="021-placement-revision" author="assets3d">
+        <createTable tableName="PLACEMENT_REVISION">
+            <column name="REV_NO" type="BIGINT" autoIncrement="true"><constraints primaryKey="true"/></column>
+            <column name="REV_ID" type="VARCHAR(36)"><constraints nullable="false" unique="true"/></column>
+        </createTable>
+        <addColumn tableName="ASSET_MOVEMENT">
+            <column name="REV_ID" type="VARCHAR(36)"><constraints references="PLACEMENT_REVISION(REV_ID)" foreignKeyName="FK_MOVEMENT_REV"/></column>
+        </addColumn>
+        <createIndex tableName="ASSET_MOVEMENT" indexName="IX_MOVEMENT_REV"><column name="REV_ID"/></createIndex>
+    </changeSet>
 </databaseChangeLog>

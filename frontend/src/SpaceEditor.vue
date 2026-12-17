@@ -4,9 +4,10 @@ import {Pencil,Lock,LockOpen,Trash2,RotateCw,X,Square,Layers} from 'lucide-vue-n
 import {floorPath,type Located,type Size} from './floorAssets'
 import {center,dimensions,includesPoint,intersects,isRectangle,rectangle,resizeCorner,rotation,
   snapTo,translate,translated,type Point,type Space} from './spaceGeometry'
-const props=defineProps<{floorId:string,size:Size,disabled:boolean,label:string}>()
+const props=defineProps<{floorId:string,size:Size,disabled:boolean,label:string,modelImage?:()=>string|undefined}>()
 const emit=defineEmits<{closed:[]}>()
 const modal=ref<HTMLDialogElement>(),svg=ref<SVGSVGElement>()
+const modelBackground=ref<string>(),showModel=ref(true),modelError=ref(false)
 const rows=ref<Space[]>([]),assets=ref<Located[]>([]),draft=ref<Space>()
 const tool=ref<'pick'|'room'|'zone'>('pick'),step=ref(.1),carry=ref(false)
 const saving=ref(false),error=ref(''),notice=ref(''),dirty=ref(false)
@@ -88,6 +89,9 @@ async function open(){
   rows.value=[];assets.value=[];dirty.value=false
   modal.value?.showModal()
   saving.value=true
+  modelBackground.value=undefined
+  modelError.value=false
+  try{modelBackground.value=props.modelImage?.()}catch{modelError.value=true}
   try{await load();if(!rows.value.length)tool.value='room'}
   catch(e){error.value=String(e)}
   finally{saving.value=false}
@@ -183,13 +187,18 @@ async function commit(action:'save'|'delete'|'lock'){
 <button :disabled="saving" :aria-pressed="tool==='pick'" @click="mode('pick')">เลือก / ย้าย</button>
 <button :disabled="saving" :aria-pressed="tool==='room'" @click="mode('room')"><Square/>วาดห้อง</button>
 <button :disabled="saving" :aria-pressed="tool==='zone'" @click="mode('zone')"><Layers/>วาด Zone</button>
+<label v-if="modelBackground" class="check"><input type="checkbox" v-model="showModel"> แปลน GLB</label>
 <label>สแนป <select v-model.number="step"><option :value="0">อิสระ</option><option v-for="cm in [5,10,25,50,100]" :key="cm" :value="cm/100">{{cm}} ซม.</option></select></label>
 </div>
 <svg class="plan-canvas" ref="svg" :viewBox="viewBox" :class="{drawing:tool!=='pick'}" @pointerdown="start" @pointermove="move"
  @pointerup="end" @pointercancel="end" @lostpointercapture="end">
 <defs><pattern id="floor-dots" :x="-grid/2" :y="-grid/2" patternUnits="userSpaceOnUse" :width="grid" :height="grid">
 <circle :cx="grid/2" :cy="grid/2" :r="unit*.048" fill="#b6c7dc"/></pattern></defs>
-<rect v-for="fill in ['white','url(#floor-dots)']" :key="fill" :x="-size.width/2" :y="-size.depth/2" :width="size.width" :height="size.depth" :fill="fill" stroke="#7990ad" :stroke-width="unit*.08"/>
+<rect :x="-size.width/2" :y="-size.depth/2" :width="size.width" :height="size.depth" fill="white"/>
+<image v-if="showModel&&modelBackground" :href="modelBackground" :x="-size.width/2" :y="-size.depth/2"
+ :width="size.width" :height="size.depth" preserveAspectRatio="none" pointer-events="none"/>
+<rect :x="-size.width/2" :y="-size.depth/2" :width="size.width" :height="size.depth"
+ fill="url(#floor-dots)" stroke="#7990ad" :stroke-width="unit*.08"/>
 <path :d="'M '+(-size.width/2)+' 0 H '+size.width/2+' M 0 '+(-size.depth/2)+' V '+size.depth/2" stroke="#c0d2e7" :stroke-width="unit*.05"/>
 <g v-for="s in displayRows" :key="s.id">
 <polygon :data-space="s.id" :points="pts(s)" :fill="s.color||'#2466cf'" :fill-opacity="s.id===draft?.id ? .2 : .1"
@@ -242,6 +251,7 @@ async function commit(action:'save'|'delete'|'lock'){
 </div>
 </template>
 <p v-else>เลือกวาดห้องสำหรับพื้นที่จริง หรือวาด Zone เพื่อแบ่งพื้นที่รับผิดชอบที่ซ้อนกับห้องได้</p>
+<div v-if="modelError" role="status">แสดงแปลน GLB ไม่สำเร็จ</div>
 <div role="alert" class="danger" v-if="error||conflict">{{error||conflict}}</div>
 <div role="status" v-if="saving||notice">{{saving?'กำลังประมวลผล…':notice}}</div>
 </div></div>

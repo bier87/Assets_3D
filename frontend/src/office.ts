@@ -3,7 +3,7 @@ import {snapEdges,quantize,arrange} from './studioMath'
 import {floorStructure,type Appearance,type WallMode} from './floorStructure'
 import {spaceScene} from './spaceScene'
 import type {Space} from './spaceGeometry'
-import { blocked, part } from './collision'
+import { blocked, part, assetBlocked } from './collision'
 import { gridCoordinate } from './grid'
 import { TransformControls } from 'three/addons/controls/TransformControls.js'
 import * as T from 'three'
@@ -101,6 +101,33 @@ export function office(host:HTMLElement,pick:(code:string,extend?:boolean)=>void
     refresh()
     return building.obstacles.length
   }
+  function floorPlanImage(){
+    if(!structure||!building)return
+    const bounds=new T.Box3().setFromObject(structure)
+    const planCamera=new T.OrthographicCamera(-w,w,d,-d,.01,bounds.max.y-bounds.min.y+2)
+    planCamera.position.set(0,bounds.max.y+1,0)
+    planCamera.up.set(0,0,-1)
+    planCamera.lookAt(0,bounds.max.y,0)
+    const planScene=new T.Scene()
+    planScene.background=new T.Color(0xf4f7fb)
+    const light=sun.clone()
+    light.castShadow=false
+    planScene.add(light,new T.HemisphereLight(0xffffff,0xbac4df,1.85))
+    const size=renderer.getSize(new T.Vector2())
+    const scale=1024/Math.max(width,depth)
+    try{
+      building.update(planCamera,new T.Vector3(),'solid','solid',true)
+      const model=structure.clone()
+      model.visible=true
+      planScene.add(model)
+      renderer.setSize(Math.max(1,Math.round(width*scale)),Math.max(1,Math.round(depth*scale)),false)
+      renderer.render(planScene,planCamera)
+      return canvas.toDataURL()
+    }finally{
+      renderer.setSize(size.x,size.y,false)
+      refresh()
+    }
+  }
   const {groups,codes,model,geometry,wall,side}=objects
   const gizmo=new TransformControls(camera,canvas)
   gizmo.setSize(.8)
@@ -142,13 +169,19 @@ export function office(host:HTMLElement,pick:(code:string,extend?:boolean)=>void
     orientation.copy(g.quaternion)
     accepted.copy(g.rotation)
   }
+  // Keep the original owner on every collider, including reparented followers.
+  let assetIds:Record<string,number>={},parentIds:Record<string,number|null>={}
+  function setHierarchy(ids:Record<string,number>,parents:Record<string,number|null>){
+    assetIds=ids
+    parentIds=parents
+  }
   function parts(g:T.Object3D){
     g.updateWorldMatrix(true,true)
     const boxes:ReturnType<typeof part>[]=[]
     g.traverse(child=>{
       if(child.userData.bounds instanceof T.Vector3)
-        boxes.push(part(child.matrixWorld.clone().scale(child.userData.bounds).elements))
-      else if(child instanceof T.Mesh && child.geometry===geometry)boxes.push(part(child.matrixWorld.elements))
+        boxes.push(part(child.matrixWorld.clone().scale(child.userData.bounds).elements,child.userData.code))
+      else if(child instanceof T.Mesh && child.geometry===geometry)boxes.push(part(child.matrixWorld.elements,child.userData.code))
     })
     return boxes
   }
@@ -169,7 +202,7 @@ export function office(host:HTMLElement,pick:(code:string,extend?:boolean)=>void
       const moving=parts(g)
       for(const other of others){
         if(moving.some((a,i)=>other.boxes.some(b=>{
-          if(!blocked(a,b,translating&&!endpoint?back:undefined))return false
+          if(!assetBlocked(a,b,assetIds,parentIds,translating&&!endpoint?back:undefined))return false
           if(endpoint||!blocked(initial[i],b))return true
           return verify && step===steps && blocked(a,b)
         })))return other.code
@@ -260,7 +293,10 @@ export function office(host:HTMLElement,pick:(code:string,extend?:boolean)=>void
   groups.forEach((g,i)=>g.userData.code=codes[i])
   function position(code:string){
     const group=byCode.get(code)!
-    const p=group.position,r=group.rotation
+    // During a group edit, snapshot followers in floor coordinates without detaching them.
+    const attached=group.parent!==scene
+    const p=attached?group.getWorldPosition(new T.Vector3()):group.position
+    const r=attached?new T.Euler().setFromQuaternion(group.getWorldQuaternion(new T.Quaternion()),group.rotation.order):group.rotation
     const deg=(n:number)=>{
       const angle=T.MathUtils.radToDeg(n)
       return +T.MathUtils.euclideanModulo(floorHeight==null?Math.round(angle):angle,360).toFixed(5)%360
@@ -347,11 +383,11 @@ export function office(host:HTMLElement,pick:(code:string,extend?:boolean)=>void
   }
   function refresh(){
     building?.update(activeCamera(),controls.target,wallsMode,columnsMode,top)
-    marker.visible=floorMode&&!top&&(pivotLocked||orbit.target.x!==0||orbit.target.z!==0)
+    marker.visible=floorMode&&!top&&(pivotLocked||(!studio&&(orbit.target.x!==0||orbit.target.z!==0)))
     if(marker.visible){
       marker.position.copy(orbit.target)
       marker.quaternion.copy(camera.quaternion)
-      marker.scale.setScalar(orbit.getDistance() * .5)
+      marker.scale.setScalar(orbit.getDistance() * .5 * (studio ? .3 : 1))
     }
     wall.visible=withWalls&&camera.position.z>-.98*d
     side.visible=withWalls&&camera.position.x>-.985*w
@@ -620,7 +656,7 @@ export function office(host:HTMLElement,pick:(code:string,extend?:boolean)=>void
     const all=groups.filter(g=>g.parent===scene).map(g=>({g,boxes:parts(g)}))
     for(const group of batch){
       const moving=parts(group)
-      const hit=all.find(o=>o.g!==group&&moving.some(a=>o.boxes.some(b=>blocked(a,b))))
+      const hit=all.find(o=>o.g!==group&&moving.some(a=>o.boxes.some(b=>assetBlocked(a,b,assetIds,parentIds))))
       const wall=protect&&building?.obstacles.some(o=>moving.some(a=>o.boxes.some(b=>blocked(a,b))))
       if(hit||wall||!inside(group)){
         batch.forEach((g,i)=>g.position.copy(prev[i]))
@@ -631,7 +667,19 @@ export function office(host:HTMLElement,pick:(code:string,extend?:boolean)=>void
     draw()
     return true
   }
-  return {align,selection,pointers,snapSettings,land,appearance,panels,assetVisibility,structureHit,structureOptions,lockPivot,loadFloorModel,showFloorModel,sampleFrame,showSpaces,translate,topView,focus,freeSlot,model,verifyPose,configureGrid,alignGrid,mode,select,reset,rotate,edit,position,place,dispose(){
+  function placementIssue(items:string[]){
+    const obstacles=groups.filter(g=>g.parent===scene).map(g=>({g,boxes:parts(g)}))
+    for(const code of items){
+      const group=byCode.get(code)!
+      if(!inside(group))return code+' เกินขอบเขตชั้น'
+      const moving=parts(group)
+      const other=obstacles.find(o=>o.g!==group&&moving.some(a=>o.boxes.some(b=>assetBlocked(a,b,assetIds,parentIds))))
+      if(other)return code+' ชน '+other.g.userData.code
+      if(protect&&building?.obstacles.some(o=>moving.some(a=>o.boxes.some(b=>blocked(a,b)))))return code+' ชนผนังหรือเสา'
+    }
+    return ''
+  }
+  return {floorPlanImage,setHierarchy,placementIssue,align,selection,pointers,snapSettings,land,appearance,panels,assetVisibility,structureHit,structureOptions,lockPivot,loadFloorModel,showFloorModel,sampleFrame,showSpaces,translate,topView,focus,freeSlot,model,verifyPose,configureGrid,alignGrid,mode,select,reset,rotate,edit,position,place,dispose(){
     pointerTools?.dispose()
     for(const h of highlights)h.dispose()
     building?.dispose()

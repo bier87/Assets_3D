@@ -2,7 +2,7 @@ import {stripTypeScriptTypes} from 'node:module'
 import {readFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
 const src=readFileSync(new URL('../src/collision.ts',import.meta.url),'utf8')
-const {part,blocked}=await import('data:text/javascript,'+encodeURIComponent(stripTypeScriptTypes(src)))
+const {part,blocked,assetBlocked}=await import('data:text/javascript,'+encodeURIComponent(stripTypeScriptTypes(src)))
 function box(x,y,z,w=1,h=1,d=1,angle=0){
   const c=Math.cos(angle),s=Math.sin(angle)
   return part([w*c,0,w*s,0,0,h,0,0,-d*s,0,d*c,0,x,y,z,1])
@@ -31,3 +31,18 @@ for(let i=0;i<10000;i++){
   assert.equal(blocked(first,second,back),preciseCollision(first,second,back))
 }
 console.log('PASS 10000 broad-phase comparisons')
+
+// Rack and switch at the floor coordinates, using their fallback model dimensions.
+const rack={...box(19.435,.35754+.79,-11.75875-.03625,.93,1.58,.96),owner:'IT-004'}
+const unit={...box(19.445,1.92409+.1,-11.39029-.00625,.81,.2,.18),owner:'IT-003'}
+const ids={'IT-004':4,'IT-003':3,second:5,desk:6}
+const parents={'IT-004':null,'IT-003':4,second:4,desk:null}
+const collides=(x,y)=>assetBlocked(x,y,ids,parents)
+assert(blocked(rack,unit))
+assert(!collides(rack,unit))
+assert(!collides(unit,rack))
+assert(collides(unit,{...unit,owner:'second'}))
+assert(collides(unit,{...rack,owner:'desk'}))
+assert(collides(unit,{...rack,owner:undefined}))
+parents['IT-003']=null
+assert(collides(rack,unit))

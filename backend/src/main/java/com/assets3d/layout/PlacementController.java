@@ -140,6 +140,43 @@ public class PlacementController {
                 pose(r,"from_"),pose(r,"to_")),id,100L*page);
     }
 
+    public record Revision(long number,OffsetDateTime savedAt,String savedBy,int total) {}
+    public record Difference(long assetId,String code,Pose before,Pose after) {}
+
+    @GetMapping("/floors/{floor}/revisions")
+    public List<Revision> revisions(@PathVariable String floor,@RequestParam(defaultValue="0") @Min(0) int page) {
+        floors.size(floor,false);
+        return db.query("""
+            SELECT v.rev_no,MIN(m.moved_at) AS saved_at,m.moved_by,COUNT(*) AS total
+            FROM asset_movement m JOIN placement_revision v ON v.rev_id=m.rev_id
+            WHERE m.from_floor_id=? OR m.to_floor_id=?
+            GROUP BY v.rev_no,m.moved_by ORDER BY v.rev_no DESC
+            OFFSET ? ROWS FETCH NEXT 20 ROWS ONLY
+            """,(r,i)->new Revision(r.getLong("rev_no"),r.getObject("saved_at",OffsetDateTime.class),
+                r.getString("moved_by"),r.getInt("total")),floor,floor,page*20L);
+    }
+
+    // The first subsequent move gives each asset's pose at the selected revision.
+    // Include the selected batch too so the initial state can also be restored.
+    @GetMapping("/floors/{floor}/revisions/{number}")
+    public List<Difference> compare(@PathVariable String floor,@PathVariable long number) {
+        floors.size(floor,false);
+        return db.query("""
+            SELECT ranked.*,a.asset_code FROM (
+                SELECT m.*,v.rev_no,ROW_NUMBER() OVER (PARTITION BY m.asset_id ORDER BY v.rev_no) AS seq_no
+                FROM asset_movement m JOIN placement_revision v ON v.rev_id=m.rev_id
+                WHERE (m.from_floor_id=? OR m.to_floor_id=?) AND v.rev_no>=?
+            ) ranked JOIN asset a ON a.asset_id=ranked.asset_id
+            WHERE ranked.seq_no=1 ORDER BY a.asset_code
+            """,(r,i)->{
+                var prior=pose(r,"from_");
+                var next=r.getLong("rev_no")==number?pose(r,"to_"):prior;
+                return new Difference(r.getLong("asset_id"),r.getString("asset_code"),
+                    prior!=null && floor.equals(prior.floorId)?prior:null,
+                    next!=null && floor.equals(next.floorId)?next:null);
+            },floor,floor,number);
+    }
+
     @PutMapping("/assets/{id}/placement")
     @Transactional
     public Placement put(@PathVariable long id,@Valid @RequestBody Change change,Principal actor) {
@@ -202,6 +239,8 @@ public class PlacementController {
             }
         }
 
+        String revision=UUID.randomUUID().toString();
+        db.update("INSERT INTO placement_revision(rev_id) VALUES (?)",revision);
         var result=new ArrayList<Placement>();
         for (var item:items) {
             long id=item.assetId;
@@ -227,20 +266,20 @@ public class PlacementController {
                 }
                 result.add(new Placement(id,version,pos));
             }
-            recordMovement(id,old==null?null:old.position,pos,actor==null?"anonymous":actor.getName());
+            recordMovement(revision,id,old==null?null:old.position,pos,actor==null?"anonymous":actor.getName());
         }
         return result;
     }
 
     private String floorOf(Change c) { return c.position==null?null:c.position.floorId; }
 
-    private void recordMovement(long id,Pose from,Pose to,String actor) {
+    private void recordMovement(String revision,long id,Pose from,Pose to,String actor) {
         db.update("""
-            INSERT INTO asset_movement(movement_id,asset_id,movement_type,moved_by,
+            INSERT INTO asset_movement(rev_id,movement_id,asset_id,movement_type,moved_by,
             from_floor_id,from_x,from_y,from_z,from_rotation_x,from_rotation_y,from_rotation_z,
             to_floor_id,to_x,to_y,to_z,to_rotation_x,to_rotation_y,to_rotation_z)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """,UUID.randomUUID().toString(),id,from==null?"PLACE":to==null?"REMOVE":"MOVE",actor,
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,revision,UUID.randomUUID().toString(),id,from==null?"PLACE":to==null?"REMOVE":"MOVE",actor,
             from==null?null:from.floorId,from==null?null:from.x,from==null?null:from.y,from==null?null:from.z,
             from==null?null:from.rotationX,from==null?null:from.rotationY,from==null?null:from.rotationZ,
             to==null?null:to.floorId,to==null?null:to.x,to==null?null:to.y,to==null?null:to.z,

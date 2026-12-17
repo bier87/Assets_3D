@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import {computed,ref,watch,onMounted,onBeforeUnmount} from 'vue'
+import RevisionHistory from './RevisionHistory.vue'
+import type {RevisionRow} from './placementDraft'
+import {encodeDraft,decodeDraft,floorBackup,stage,commit,type Draft,type Pending} from './placementDraft'
 import {record,replay,type History,type Direction} from './history'
 import {shallowRef} from 'vue'
 import OtherFloorSearch from "./OtherFloorSearch.vue"
@@ -121,7 +124,7 @@ const children=computed(()=>{
   }
   return descendants(selected.value,ids.value,parents.value)
 })
-const pendingParent=computed(()=>supportsParents.value && draft.value!==parents.value[selected.value])
+const pendingParent=computed(()=>!!selected.value && supportsParents.value && draft.value!==parents.value[selected.value])
 const choices=computed(()=>codes.value.filter(c=>ids.value[c] && c!==selected.value && !children.value.includes(c)))
 const extras=ref<string[]>([]),measuring=ref(false),distance=ref('')
 const smart=ref(true),angleStep=ref(15),surface=ref(false)
@@ -171,6 +174,7 @@ function dropAsset(event:DragEvent){
   }
   const code=event.dataTransfer.getData('application/x-floor-asset')
   if(!code){
+    if(dirty.value)return
     manager.value?.drop(event.dataTransfer.getData('application/x-new-asset'),point.x,point.z)
     return
   }
@@ -200,6 +204,7 @@ const blockedBy=computed(()=>movement.value.find(c=>locks.value[c]))
 const originals=new Map<string,typeof coords.value>()
 let followers:string[]=[]
 function sync(){
+  queueBackup()
   if(view && selected.value)coords.value=view.position(selected.value)
 }
 const direct=ref(true)
@@ -282,14 +287,186 @@ const persist:typeof saveLayout=async(items,before)=>{
   await saveFloor(props.roomId,versions.value,items)
   try{await refreshMemberships()}catch{notice.value='บันทึกแล้ว แต่โหลดชื่อพื้นที่ไม่ได้ กรุณาโหลดใหม่'}
 }
+const pending=shallowRef<Draft>(new Map())
+const dirty=computed(()=>pending.value.size>0)
+const reviewing=ref(false),batchError=ref('')
+const pendingRows=computed(()=>[...pending.value.values()])
+const backup=floorBackup(props.roomId)
+const backupStatus=ref(''),backupFailed=ref(false)
+let backupTimer:number|undefined,held=false
+function queueBackup(){
+  if(!props.workspace||!editing.value||backupTimer!==undefined)return
+  backupTimer=window.setTimeout(writeBackup,400)
+}
+function writeBackup(){
+  window.clearTimeout(backupTimer)
+  backupTimer=undefined
+  if(!props.workspace||!ready.value||!view||held)return
+  try{
+    let rows=pending.value
+    const scene=view
+    if(editing.value){
+      const keys=[selected.value,...followers]
+      rows=stage(rows,keys,keys.map(code=>({id:ids.value[code],position:originals.get(code)!})),
+        keys.map(code=>({id:ids.value[code],position:scene.position(code)})))
+    }
+    backup.write(rows.size?encodeDraft(rows,versions.value,parents.value):null)
+    backupFailed.value=false
+    backupStatus.value=rows.size?'สำรองในเครื่องแล้ว · '+new Date().toLocaleTimeString('th-TH'):''
+  }catch(e){
+    backupFailed.value=true
+    backupStatus.value=e instanceof Error&&!(e instanceof DOMException)?e.message:'สำรอง Draft ในเครื่องไม่ได้'
+  }
+}
+watch([pending,editing],writeBackup)
+function recoverBackup(){
+  const scene=view
+  if(!props.workspace||!scene)return
+  let raw
+  try{raw=backup.read()}catch{
+    backupFailed.value=true
+    backupStatus.value='อ่าน Draft ในเครื่องไม่ได้'
+    return
+  }
+  if(!raw)return
+  let reason='ยังไม่ได้กู้คืน Draft'
+  try{
+    const saved=decodeDraft(raw,code=>{
+      const id=ids.value[code],version=versions.value.get(id)
+      if(version==null)return
+      return {id,version,parent:parents.value[code],locked:locks.value[code],position:scene.position(code)}
+    })
+    const rows=[...saved.rows.values()]
+    if(window.confirm(props.roomLabel+' มี Draft '+rows.length+' ชิ้น จาก '+new Date(saved.time).toLocaleString('th-TH')+'\nกู้คืนเพื่อตรวจสอบก่อนบันทึกหรือไม่')){
+      for(const row of rows)scene.place(row.code,row.position,false)
+      scene.select('')
+      slot.value=scene.freeSlot()
+      stageCommand(rows.map(r=>r.code),rows.map(r=>({id:r.id,position:r.original})),rows.map(r=>({id:r.id,position:r.position})))
+      reviewing.value=true
+      feedback.value='กู้คืน Draft แล้ว · ยังไม่ได้บันทึกลงฐานข้อมูล'
+      return
+    }
+  }catch(e){
+    reason=e instanceof Error&&!(e instanceof SyntaxError||e instanceof TypeError)?e.message:'อ่านข้อมูล Draft ไม่ได้'
+  }
+  if(window.confirm(reason+'\nลบ Draft นี้ออกจากเครื่องหรือไม่? หากเก็บไว้ ระบบจะหยุดสำรองร่างใหม่ของชั้นนี้ชั่วคราว')){
+    writeBackup()
+  }else{
+    held=true
+    backupFailed.value=true
+    backupStatus.value='เก็บ Draft เดิมไว้ · หยุดสำรองร่างใหม่'
+  }
+}
+function onVisibility(){
+  if(document.hidden)writeBackup()
+}
+function stageCommand(keys:string[],before:Parameters<typeof persist>[0],after:Parameters<typeof persist>[0]){
+  pending.value=stage(pending.value,keys,before,after)
+  history.value=record(history.value,{codes:keys,before,after},100)
+  batchError.value=''
+  if(!dirty.value)reviewing.value=false
+}
+const showRevisions=ref(false)
+async function floorUnchanged(){
+  const res=await fetch(floorPath(props.roomId)+'/assets',{signal:controller.signal})
+  if(!res.ok)throw Error()
+  const rows:Located[]=await res.json()
+  return rows.length===versions.value.size&&rows.every(({assetCode,placement,locked,parentAssetId})=>
+    ids.value[assetCode]===placement.assetId&&versions.value.get(placement.assetId)===placement.version&&
+    locks.value[assetCode]===locked&&parents.value[assetCode]===(parentAssetId??null))
+}
+function currentPlacement(row:RevisionRow){
+  if(!view||ids.value[row.code]!==row.assetId)return
+  return {pose:view.position(row.code),locked:locks.value[row.code]}
+}
+function restoreRevision(rows:Pending[]){
+  const scene=view
+  if(!scene||busy.value||dirty.value||!rows.length||rows.length>100)return 'กรุณาตรวจสอบ Draft ก่อนคืนค่า'
+  const keys=rows.map(r=>r.code)
+  for(const row of rows)scene.place(row.code,row.position,false)
+  const issue=scene.placementIssue(keys)
+  if(issue){
+    for(const row of rows)scene.place(row.code,row.original,false)
+    return issue+' · ยังไม่ได้คืนค่า'
+  }
+  stageCommand(keys,rows.map(r=>({id:r.id,position:r.original})),rows.map(r=>({id:r.id,position:r.position})))
+  scene.select(selected.value)
+  scene.selection(extras.value)
+  sync()
+  slot.value=scene.freeSlot()
+  reviewing.value=true
+  feedback.value='คืนตำแหน่งเข้า Draft แล้ว · ย้อนกลับได้ด้วย Undo'
+  return ''
+}
+function revertChanges(rows:Pending[]){
+  if(!view||busy.value||!rows.length)return
+  const scene=view
+  const keys=rows.map(r=>r.code)
+  const before=rows.map(r=>({id:r.id,position:r.position}))
+  const after=rows.map(r=>({id:r.id,position:r.original}))
+  after.forEach((item,i)=>scene.place(keys[i],item.position,false))
+  const issue=rows.length===pending.value.size?'':scene.placementIssue(keys)
+  if(issue){
+    before.forEach((item,i)=>scene.place(keys[i],item.position,false))
+    batchError.value=issue+' · ลองคืนค่าทั้งชุด'
+  }else{
+    stageCommand(keys,before,after)
+    message.value=''
+    feedback.value='คืนค่าแล้ว '+rows.length+' ชิ้น'
+  }
+  scene.select(selected.value)
+  scene.selection(extras.value)
+  sync()
+  slot.value=scene.freeSlot()
+}
+async function saveAll(){
+  if(!props.workspace||!view||saving.value||updating.value||!ready.value)return
+  if(editing.value){
+    await save()
+    if(editing.value)return
+  }
+  if(!dirty.value||!view)return
+  const count=pending.value.size
+  updating.value=true
+  batchError.value=''
+  feedback.value='กำลังบันทึก…'
+  try{
+    const issue=view.placementIssue([...pending.value.keys()])
+    if(issue)throw Error(issue)
+    await commit(pending.value,persist)
+    pending.value=new Map()
+    history.value={undo:[],redo:[]}
+    reviewing.value=false
+    message.value=''
+    feedback.value='บันทึกแล้ว '+count+' ชิ้น'
+  }catch(e){
+    feedback.value=''
+    batchError.value=e instanceof Error?e.message:'บันทึกไม่สำเร็จ'
+    reviewing.value=true
+  }finally{updating.value=false}
+}
+function warnBeforeUnload(e:BeforeUnloadEvent){
+  writeBackup()
+  if(props.workspace&&(dirty.value||editing.value||updating.value||saving.value||floorSize.value?.editing||pendingParent.value)){
+    e.preventDefault()
+    e.returnValue=true
+  }
+}
 async function restore(direction:Direction){
   const scene=view
   if(!scene || busy.value || !history.value[direction].length)return
   updating.value=true
   message.value=''
-  feedback.value='กำลังบันทึก…'
+  feedback.value=props.workspace?'':'กำลังบันทึก…'
   try{
-    const result=await replay(history.value,direction,locks.value,persist)
+    const result=await replay(history.value,direction,locks.value,props.workspace?async()=>undefined:persist)
+    if(props.workspace){
+      const before=result.codes.map(code=>({id:ids.value[code],position:scene.position(code)}))
+      pending.value=stage(pending.value,result.codes,before,result.target)
+      batchError.value=''
+      message.value=''
+      if(!dirty.value)reviewing.value=false
+    }
     history.value=result.next
     if(!view)return
     result.target.forEach((item,i)=>scene.place(result.codes[i],item.position))
@@ -311,9 +488,9 @@ function shortcut(event:KeyboardEvent){
     else if(!saving.value)cancel()
     return
   }
-  if(props.workspace&&editing.value&&(event.ctrlKey||event.metaKey)&&event.code==='KeyS'){
+  if(props.workspace&&(event.ctrlKey||event.metaKey)&&event.code==='KeyS'){
     event.preventDefault()
-    if(!event.repeat)void save()
+    if(!event.repeat)void saveAll()
     return
   }
   if(props.floorMode&&ready.value&&!failed.value&&!event.defaultPrevented&&!event.repeat&&
@@ -335,7 +512,7 @@ function shortcut(event:KeyboardEvent){
   void restore(key==='y'||event.shiftKey?'redo':'undo')
 }
 async function save(){
-  if(!view || !view.verifyPose() || saving.value)return
+  if(!view || saving.value || !view.verifyPose())return
   const code=selected.value
   saving.value=true
   view?.edit('')
@@ -345,13 +522,15 @@ async function save(){
       id:ids.value[key],position:scene.position(key)
     }))
     const before=[code,...followers].map(key=>({id:ids.value[key],position:originals.get(key)!}))
-    const result=await persist(updates,before)
+    const keys=[code,...followers]
+    if(props.workspace)stageCommand(keys,before,updates)
+    const result=props.workspace?undefined:await persist(updates,before)
     if(view)slot.value=view.freeSlot()
-    history.value=record(history.value,{codes:[code,...followers],before,after:updates})
+    if(!props.workspace)history.value=record(history.value,{codes:[code,...followers],before,after:updates})
     updates.forEach((item,i)=>scene.place([code,...followers][i],item.position))
     scene.select(code)
     editing.value=false
-    message.value='บันทึกแล้ว '+updates.length+' รายการ'+(result==='legacy'?' (ทีละรายการ)':'')
+    message.value=props.workspace?(dirty.value?'เก็บใน Draft แล้ว':'ตรงกับข้อมูลที่บันทึกไว้'):'บันทึกแล้ว '+updates.length+' รายการ'+(result==='legacy'?' (ทีละรายการ)':'')
   }catch(err){
     message.value="บันทึกไม่สำเร็จ "+(err instanceof Error?err.message:"")
     view?.edit(code,turning.value,direct.value,horizontal.value,followers)
@@ -361,10 +540,11 @@ async function save(){
 function chooseFromList(code:string,event?:MouseEvent){
   if(props.workspace&&event&&(event.shiftKey||event.metaKey||event.ctrlKey)){extendSelection([code]);return}
   choose(code)
-  if(props.floorMode&&!follow.value&&!busy.value)view?.focus(code)
+  if(props.floorMode&&!follow.value&&!busy.value&&selected.value===code)view?.focus(code)
 }
 function choose(code:string,extend=false){
   if(extend){extendSelection([code]);return}
+  if(props.workspace&&editing.value&&!saving.value&&code&&selected.value!==code)void save()
   if(!ready.value || editing.value || updating.value)return
   if(props.workspace){
     extras.value=[]
@@ -385,6 +565,11 @@ function choose(code:string,extend=false){
 }
 onMounted(async()=>{
   window.addEventListener('keydown',shortcut)
+  if(props.workspace){
+    window.addEventListener('beforeunload',warnBeforeUnload)
+    window.addEventListener('pagehide',writeBackup)
+    document.addEventListener('visibilitychange',onVisibility)
+  }
   const {signal}=controller
   try{
     let assets:RoomItem[],width:number,depth:number,walls=false,height:number|undefined
@@ -429,6 +614,7 @@ onMounted(async()=>{
       locks.value[c]=a.locked
       if(a.positionX!=null)scene.place(c,{x:a.positionX,y:a.positionY,z:a.positionZ,rotationX:a.rotationX,rotationY:a.rotationY,rotationZ:a.rotationZ},false)
     }
+    if(props.floorMode)scene.setHierarchy(ids.value,parents.value)
     scene.select('')
     const models=assets.filter(a=>a.modelId)
     const floorModelId=props.floorMode?place.modelId:null
@@ -461,6 +647,7 @@ onMounted(async()=>{
     if(signal.aborted)return
     slot.value=scene.freeSlot()
     ready.value=true
+    recoverBackup()
     if(props.floorMode)configureGrid()
     if(props.focusCode && codes.value.includes(props.focusCode)){
       if(props.workspace)chooseFromList(props.focusCode)
@@ -472,8 +659,12 @@ type RoomItem={assetCode:string,assetName:string,assetId:number,locked:boolean,p
   positionX:number|null,positionY:number,positionZ:number,rotationX:number,rotationY:number,rotationZ:number}
 const controller=new AbortController()
 onBeforeUnmount(()=>{
+  if(backupTimer!==undefined)writeBackup()
+  window.removeEventListener('pagehide',writeBackup)
+  document.removeEventListener('visibilitychange',onVisibility)
   controller.abort()
   window.removeEventListener('keydown',shortcut)
+  window.removeEventListener('beforeunload',warnBeforeUnload)
   view?.dispose()
   view=undefined
 })
@@ -518,8 +709,12 @@ function appearance(){if(props.workspace)view?.appearance(!!props.dark,shadows.v
 watch([()=>props.dark,shadows,regions],appearance)
 function canLeave(){
   if(saving.value||updating.value||floorSize.value?.saving)return false
-  if(editing.value||selected.value&&pendingParent.value||floorSize.value?.editing)
-    return window.confirm('มีการแก้ไขที่ยังไม่ได้บันทึก ต้องการละทิ้งการแก้ไขหรือไม่')
+  if(dirty.value||editing.value||selected.value&&pendingParent.value||floorSize.value?.editing){
+    writeBackup()
+    const info=backupFailed.value?'สำรองร่างใหม่ไม่ได้ การแก้ไขอาจสูญหาย':backupStatus.value?'กู้คืนตำแหน่งได้เมื่อเปิดชั้นนี้ในเบราว์เซอร์เดิม':''
+    const other=pendingParent.value||floorSize.value?.editing?'การแก้ไขความสัมพันธ์หรือขนาดชั้นจะถูกละทิ้ง':''
+    return window.confirm(['ยังไม่ได้บันทึกลงฐานข้อมูล',info,other,'ต้องการออกจากแปลนชั้นนี้หรือไม่'].filter(Boolean).join('\n'))
+  }
   return true
 }
 function toggleProperties(){
@@ -535,6 +730,27 @@ defineExpose({canLeave})
 </script>
 <template>
 <div :class="workspace?'studio':'plain-room'">
+<div v-if="workspace&&ready" class="draft-dock">
+<button title="ประวัติและเปรียบเทียบเวอร์ชัน · บันทึกหรือคืนค่า Draft ก่อนเปิด" :disabled="busy||dirty||pendingParent||floorSize?.editing" @click="showRevisions=true">ประวัติ</button>
+<RevisionHistory v-if="showRevisions" :floor="roomId" :unchanged="floorUnchanged" :current="currentPlacement" :restore="restoreRevision" @close="showRevisions=false"/>
+<small v-if="backupStatus" :class="{waiting:backupFailed}" style="position:absolute;right:0;bottom:calc(100% + 5px);background:var(--paper);padding:4px 9px;border-radius:8px;white-space:nowrap" :style="{color:backupFailed?'#b45309':'var(--muted)'}">{{backupStatus}}</small>
+<button :disabled="!dirty" :class="{waiting:dirty}" :aria-expanded="reviewing" @click="reviewing=!reviewing">{{dirty?'รอบันทึก '+pending.size+' ชิ้น':editing?'กำลังแก้ไข':'ไม่มีรายการค้าง'}}</button>
+<button class="primary" title="⌘S / Ctrl+S" :disabled="(!dirty&&!editing)||saving||updating" @click="saveAll">บันทึกทั้งหมด</button>
+<section v-if="reviewing&&dirty" class="review">
+<div class="review-head"><b>รายการรอบันทึก · {{pending.size}}/100</b><button @click="reviewing=false" aria-label="ปิดรายการรอบันทึก">×</button></div>
+<p>Draft แยกตามชั้นในเบราว์เซอร์นี้ กดบันทึกทั้งหมดเพื่ออัปเดตฐานข้อมูล</p>
+<p v-if="batchError" role="alert">{{batchError}}</p>
+<article v-for="row in pendingRows" :key="row.id">
+<strong>{{row.code}} · {{names[row.code]}}</strong>
+<div v-for="axis in [...moveAxes,...axes]" :key="axis">
+<template v-if="row.original[axis]!==row.position[axis]">{{axis.toUpperCase().replace('ROTATION','หมุน ')}}　{{row.original[axis]}} → {{row.position[axis]}} {{axis.length===1?'ม.':'°'}}</template>
+</div>
+<button :disabled="busy" @click="reviewing=false;chooseFromList(row.code)">ดูตำแหน่ง</button>
+<button :disabled="busy" @click="revertChanges([row])">คืนค่า</button>
+</article>
+<button :disabled="busy" @click="revertChanges(pendingRows)">คืนค่าทั้งชุด</button>
+</section>
+</div>
 <div v-if="workspace" class="dock">
 <button aria-label="รายการทรัพย์สิน" :aria-pressed="list" @click="togglePanel(false)"><PanelLeft/>ทรัพย์สิน</button>
 <button aria-label="เลเยอร์" :aria-pressed="layers" @click="togglePanel(true)"><Layers/>เลเยอร์</button>
@@ -542,8 +758,9 @@ defineExpose({canLeave})
 <section v-if="floorMode" class="floor-title panel" v-show="!workspace||list||!dimensions">
 <strong>{{roomLabel}}</strong>
 <SpaceEditor v-if="dimensions" :floor-id="roomId" :size="dimensions" :label="roomLabel"
- :disabled="editing||saving||updating||(!ready&&!failed)" @closed="emit('changed',selected)"/>
-<FloorSize ref="floorSize" v-if="dimensions!==undefined" :current="dimensions" :id="roomId" :disabled="editing||saving||updating" @saved="emit('changed',selected)"/>
+ :model-image="floorModelReady ? view?.floorPlanImage : undefined"
+ :disabled="dirty||editing||saving||updating||(!ready&&!failed)" @closed="emit('changed',selected)"/>
+<FloorSize ref="floorSize" v-if="dimensions!==undefined" :current="dimensions" :id="roomId" :disabled="dirty||editing||saving||updating" @saved="emit('changed',selected)"/>
 <button :disabled="editing||saving||updating" @click="(!workspace||canLeave())&&emit('changed',selected)">โหลดใหม่</button>
 </section>
 <section v-if="dimensions!==null" class="room panel" :class="{floor:floorMode}" :style="{'--sidebar':sidebar+'px'}">
@@ -609,7 +826,8 @@ defineExpose({canLeave})
 <p v-if="loadError" role="alert">{{loadError}}</p>
 <p v-else-if="!ready&&!failed">กำลังโหลดพื้นที่…</p>
 <p v-if="notice">{{notice}}</p>
-<RoomAssets ref="manager" v-if="ready" :studio="!!workspace" :floor-mode="floorMode" :group="floorMode?floorGroup:[]" :room-id="roomId" :disabled="busy||measuring" :selected="selected" :id="extras.length?undefined:ids[selected]"
+<p v-if="dirty" class="drag-hint">บันทึกหรือคืนค่า Draft ก่อนเพิ่ม ย้ายข้ามชั้น หรือล็อกทรัพย์สิน</p>
+<RoomAssets ref="manager" v-if="ready" :studio="!!workspace" :floor-mode="floorMode" :group="floorMode?floorGroup:[]" :room-id="roomId" :disabled="busy||measuring||dirty" :selected="selected" :id="extras.length?undefined:ids[selected]"
  :blocked="!!locks[selected]||parents[selected]!=null||(floorMode?children.some(c=>locks[c]):children.length>0)" :x="slot.x" :z="slot.z" @changed="emit('changed',$event)"/>
 <p v-if="ready&&!codes.length">ยังไม่มีทรัพย์สินในพื้นที่</p>
 <input v-if="floorMode&&ready" type="search" v-model="query" placeholder="ค้นหารหัสหรือชื่อ" aria-label="ค้นหาบนชั้น">
@@ -617,8 +835,8 @@ defineExpose({canLeave})
 <div v-if="floorMode&&ready">{{filtered.length}} / {{codes.length}} รายการ</div>
 <div v-if="workspace&&ready" class="drag-hint">ลากลงแปลนเพื่อย้าย · Shift + คลิกเลือกหลายชิ้น · Shift + ลากครอบใน 2D</div>
 <div class="asset-list" :class="{limited:floorMode}">
-<button v-for="code in filtered" :key="code" :disabled="editing || updating" :aria-pressed="selected===code||extras.includes(code)" :draggable="!!workspace&&!locks[code]" @dragstart="dragAsset($event,code)" @click="chooseFromList(code,$event)">
-<strong>{{code}} <Lock v-if="locks[code]" aria-label="ล็อกแล้ว"/><LockOpen v-else-if="locks[code]===false" aria-label="ปลดล็อกอยู่"/></strong>{{names[code]??'กำลังโหลด…'}}</button>
+<button v-for="code in filtered" :key="code" :disabled="(!workspace&&editing)||saving||updating" :aria-pressed="selected===code||extras.includes(code)" :draggable="!!workspace&&!locks[code]" @dragstart="dragAsset($event,code)" @click="chooseFromList(code,$event)">
+<strong>{{code}} <i v-if="pending.has(code)" aria-label="รอบันทึก">●</i> <Lock v-if="locks[code]" aria-label="ล็อกแล้ว"/><LockOpen v-else-if="locks[code]===false" aria-label="ปลดล็อกอยู่"/></strong>{{names[code]??'กำลังโหลด…'}}</button>
 </div>
 </div>
 <div v-if="ready && selected && ids[selected] && !failed" v-show="!workspace||properties" class="tools">
@@ -640,7 +858,7 @@ defineExpose({canLeave})
 <div v-if="floorMode">{{memberships[selected]}}</div>
 <div>X {{coords.x}} · Y {{coords.y}} · Z {{coords.z}}</div>
 <div>X {{coords.rotationX}}° · Y {{coords.rotationY}}° · Z {{coords.rotationZ}}°</div>
-<fieldset v-if="!editing && supportsParents&&!extras.length" class="grid-options" :disabled="updating || locks[selected]">
+<fieldset v-if="!editing && supportsParents&&!extras.length" class="grid-options" :disabled="dirty || updating || locks[selected]">
 <label>ทรัพย์สินหลัก
 <select v-model="draft">
 <option :value="null">อิสระ (ไม่มีรายการหลัก)</option>
@@ -655,7 +873,7 @@ defineExpose({canLeave})
 <div v-for="child in children" :key="child">{{child}} · {{names[child]}}</div>
 </div>
 <template v-if="!editing">
-<button v-if="!extras.length&&typeof locks[selected]==='boolean'" :disabled="updating" @click="toggleLock">
+<button v-if="!extras.length&&typeof locks[selected]==='boolean'" :disabled="dirty||updating" @click="toggleLock">
 {{locks[selected]?'ปลดล็อกตำแหน่ง':'ล็อกตำแหน่ง'}}</button>
 <div v-else-if="!extras.length">กรุณาอัปเดต Backend เพื่อใช้ปุ่มล็อก</div>
 <p v-if="blockedBy" role="status">{{blockedBy}} ถูกล็อก {{blockedBy===selected?'':'· ปิดการเคลื่อนอุปกรณ์ตามเพื่อย้ายเฉพาะชิ้นหลัก'}}</p>
@@ -706,7 +924,7 @@ defineExpose({canLeave})
 <div v-if="collision==='ROOM'" class="danger" role="alert">วัตถุเกินขอบเขตพื้นที่ กรุณาตรวจสอบขนาดและตำแหน่ง</div>
 <div v-else-if="collision==='#wall'||collision==='#column'" class="danger" role="alert">ชน{{collision==='#wall'?'ผนังอาคาร':'เสาอาคาร'}} กรุณาปรับตำแหน่งหรือมุมหมุน</div>
 <div v-else-if="collision" class="danger" role="alert">ชน {{collision}} · {{names[collision]}} กรุณาปรับตำแหน่งหรือมุมหมุน</div>
-<button class="primary" :disabled="saving" @click="save">บันทึก</button>
+<button class="primary" :disabled="saving" @click="save">{{workspace?'เก็บใน Draft':'บันทึก'}}</button>
 <button :disabled="saving" @click="cancel">ยกเลิก</button>
 </template>
 <div role="status">{{message}}</div>
@@ -807,6 +1025,20 @@ aside .asset-list button{white-space:normal;line-height:1.5}
 .studio .tools{position:absolute;right:14px;top:72px;width:min(292px,calc(100% - 28px));max-height:calc(100% - 144px);overflow:auto;font-size:14px}
 .studio .tools fieldset>label{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:5px 0}
 .studio .tools fieldset>label select{padding:6px;max-width:62%}
+.studio .draft-dock{position:absolute;bottom:14px;right:14px;z-index:5;pointer-events:auto;display:flex;gap:5px;padding:4px;background:var(--paper);border:1px solid var(--line);box-shadow:var(--shade);border-radius:14px}
+.studio .draft-dock .waiting{background:#fff1d4;color:#884700}
+.studio .asset-list i{color:#ff9d12;font-style:normal}
+.studio .review{position:absolute;bottom:54px;right:0;max-height:calc(100dvh - 150px);overflow:auto;background:var(--paper);width:min(335px,calc(100vw - 28px));padding:14px;border-radius:16px;box-shadow:var(--shade);border:1px solid var(--line);overflow-wrap:anywhere}
+.studio .review-head{display:flex;justify-content:space-between;align-items:center}
+.studio .review p{font-size:13px;color:var(--muted)}
+.studio .review [role=alert]{color:#e86839}
+.studio .review article{border-block-start:1px solid var(--line);padding:10px 0}
+.studio .review article button{margin:6px 4px 0 0}
+@media(max-width:900px){
+ .studio .draft-dock{bottom:65px;right:8px;font-size:12px}
+ .studio .review{max-height:calc(100dvh - 240px)}
+ .studio .tools,.studio .layer-menu{max-height:calc(100dvh - 240px)}
+}
 .studio .drag-hint,.studio .batch{font-size:12px;color:var(--muted)}
 .studio .asset-list button[draggable=true]{cursor:grab}
 .studio .batch{padding:8px;background:var(--soft);border-radius:9px;margin-bottom:8px}

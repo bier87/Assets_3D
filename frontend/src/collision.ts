@@ -2,10 +2,10 @@
 type Vec = number[]
 const dot=(a:Vec,b:Vec)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2]
 const cross=(a:Vec,b:Vec)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
-export function part(m:number[]){
+export function part(m:number[],owner?:string){
   const edges=[0,4,8].map(i=>m.slice(i,i+3))
   const extent=[0,1,2].map(i=>(Math.abs(edges[0][i])+Math.abs(edges[1][i])+Math.abs(edges[2][i]))/2)
-  return {extent,edges,center:m.slice(12,15),axes:edges.map(e=>e.map(n=>n/Math.hypot(...e)))}
+  return {owner,extent,edges,center:m.slice(12,15),axes:edges.map(e=>e.map(n=>n/Math.hypot(...e)))}
 }
 type Part=ReturnType<typeof part>
 function radius(p:Part,n:Vec){
@@ -39,4 +39,15 @@ export function preciseCollision(a:Part,b:Part,back:Vec=[0,0,0]){
     if(length>1e-9 && separated(n.map(v=>v/length)))return false
   }
   return true
+}
+
+// Only directly mounted assets may overlap. Structure parts have no asset owner.
+function mountedPair(a:Part,b:Part,ids:Record<string,number>,parents:Record<string,number|null>){
+  const x=a.owner,y=b.owner
+  if(!x||!y||x===y||!Object.hasOwn(ids,x)||!Object.hasOwn(ids,y))return false
+  return parents[x]===ids[y]||parents[y]===ids[x]
+}
+
+export function assetBlocked(a:Part,b:Part,ids:Record<string,number>,parents:Record<string,number|null>,back?:Vec){
+  return !mountedPair(a,b,ids,parents)&&blocked(a,b,back)
 }

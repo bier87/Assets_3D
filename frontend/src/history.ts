@@ -4,9 +4,9 @@ type Change={codes:string[],before:Items,after:Items}
 export type History={undo:Change[],redo:Change[]}
 export type Direction=keyof History
 
-export function record(h:History,change:Change):History{
+export function record(h:History,change:Change,limit=50):History{
   if(JSON.stringify(change.before)===JSON.stringify(change.after))return h
-  return {undo:[...h.undo,change].slice(-50),redo:[]}
+  return {undo:[...h.undo,change].slice(-limit),redo:[]}
 }
 
 export async function replay(h:History,direction:Direction,locks:Record<string,boolean>,persist:typeof saveLayout){
